@@ -6,7 +6,7 @@ making actual API calls to the ECB.
 """
 
 import urllib.error
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -399,3 +399,65 @@ class TestECBRateFetcherDateRange:
 
         # Should get Dec 31 rate
         assert rate == pytest.approx(Decimal("0.8197"), abs=Decimal("0.0001"))
+
+
+class TestUnpublishedDatesAreNotCached:
+    """A fallback rate is only final once its date is in the past.
+
+    Asking for today's rate before the ECB publishes it (or for a future date, in
+    a what-if simulation) falls back to the latest rate available. That answer is
+    provisional: caching it under the requested date would freeze a stale rate on
+    disk and price the real transaction with it once the date arrives.
+    """
+
+    @staticmethod
+    def _response(observations: dict[date, str]) -> MagicMock:
+        rows = "".join(
+            f'<Obs TIME_PERIOD="{day.isoformat()}" OBS_VALUE="{value}"/>'
+            for day, value in sorted(observations.items())
+        )
+        mock_response = MagicMock()
+        mock_response.read.return_value = (
+            '<?xml version="1.0" encoding="UTF-8"?><message:GenericData '
+            'xmlns:message="http://www.sdmx.org/resources/sdmxml/schemas/v2_1/message">'
+            f"<message:DataSet>{rows}</message:DataSet></message:GenericData>"
+        ).encode()
+        mock_response.__enter__ = MagicMock(return_value=mock_response)
+        mock_response.__exit__ = MagicMock(return_value=False)
+        return mock_response
+
+    def test_get_rate_asks_again_once_the_date_has_been_published(self):
+        today = date.today()
+        earlier = today - timedelta(days=3)
+        not_yet = self._response({earlier: "1.1000"})
+        published = self._response({earlier: "1.1000", today: "1.2500"})
+
+        with patch("urllib.request.urlopen", side_effect=[not_yet, published]):
+            provisional = ECBRateFetcher.get_rate(today)
+            final = ECBRateFetcher.get_rate(today)
+
+        assert provisional == pytest.approx(Decimal("0.9091"), abs=Decimal("0.0001"))
+        assert final == pytest.approx(Decimal("0.8000"), abs=Decimal("0.0001"))
+
+    def test_get_rates_bulk_asks_again_once_the_date_has_been_published(self):
+        today = date.today()
+        earlier = today - timedelta(days=3)
+        not_yet = self._response({earlier: "1.1000"})
+        published = self._response({earlier: "1.1000", today: "1.2500"})
+
+        with patch("urllib.request.urlopen", side_effect=[not_yet, published]):
+            provisional = ECBRateFetcher.get_rates_bulk([today])[today]
+            final = ECBRateFetcher.get_rates_bulk([today])[today]
+
+        assert provisional == pytest.approx(Decimal("0.9091"), abs=Decimal("0.0001"))
+        assert final == pytest.approx(Decimal("0.8000"), abs=Decimal("0.0001"))
+
+    def test_a_past_date_without_a_rate_is_still_cached(self):
+        """A weekend that is already over will never get a rate of its own."""
+        friday = self._response({date(2021, 5, 14): "1.2077"})
+
+        with patch("urllib.request.urlopen", return_value=friday) as mock_urlopen:
+            ECBRateFetcher.get_rate(date(2021, 5, 15))
+            ECBRateFetcher.get_rate(date(2021, 5, 15))
+
+        assert mock_urlopen.call_count == 1
