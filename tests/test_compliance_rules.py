@@ -1144,3 +1144,75 @@ class TestRolledDeferralSharesALotWithALaterLoss:
         assert sum(
             (lot.deferred_wash_sale_loss for lot in engine.lot_ledger), Decimal("0")
         ) == Decimal("-1400.0000")  # -1250 rolled + -150 cover
+
+
+class TestRolloverRespectsReplacementCapacity:
+    """One repurchased share replaces one transmitted share — and no more.
+
+    A rolled-over deferral is parked on the shares that replaced the ones sold.
+    A replacement lot of N shares can therefore carry N shares' worth of rolled
+    deferral in total, however many claims, sale dates or sibling lots are
+    involved. Parking more than that leaves the excess on a lot that has no
+    shares left to release it: a deductible loss that never surfaces.
+    """
+
+    def test_two_claims_fill_two_replacement_lots_instead_of_stacking_on_the_first(self):
+        """The real shape of an RSU vest: two awards, two lots, same day.
+
+        Two deferrals of 50 shares each (-2500 apiece). A full exit is undone for
+        60 shares by two 30-share vests: the first deferral rolls whole (30 + 20),
+        the second rolls 10 shares' worth and frees the other 40 on the spot.
+        Those 10 belong on the second vest lot, which still has room — not on the
+        first, which is full. Selling both lots cleanly then releases everything.
+        """
+        engine = TaxEngine(release_policy="definitive")
+        engine.process_all(
+            [
+                ev(date(2021, 1, 10), EventType.BUY, "100", "100"),
+                ev(date(2022, 5, 10), EventType.SELL, "50", "50"),  # loss -2500
+                ev(date(2022, 5, 20), EventType.BUY, "50", "50"),  # blocks it
+                ev(date(2022, 9, 10), EventType.SELL, "50", "50"),  # loss -2500
+                ev(date(2022, 9, 20), EventType.BUY, "50", "50"),  # blocks it
+                ev(date(2023, 6, 10), EventType.SELL, "100", "50"),  # full exit...
+                ev(date(2023, 8, 5), EventType.VEST, "30", "50"),  # ...undone for 60
+                ev(date(2023, 8, 5), EventType.VEST, "30", "50"),
+                ev(date(2023, 8, 8), EventType.SELL, "60", "50"),  # clean exit
+            ]
+        )
+
+        assert engine.state.total_shares == Decimal("0")
+        assert all(lot.deferred_wash_sale_loss == Decimal("0") for lot in engine.lot_ledger), (
+            "a clean exit must leave nothing deferred"
+        )
+        assert engine.get_yearly_summary(2023).unlocked_historical_losses == Decimal("-5000.0000")
+
+    def _two_sale_dates_one_vest(self, *extra: StockEvent) -> TaxEngine:
+        engine = TaxEngine(release_policy="definitive")
+        engine.process_all(
+            [
+                ev(date(2021, 1, 10), EventType.BUY, "100", "100"),
+                ev(date(2022, 5, 10), EventType.SELL, "100", "50"),  # loss -5000
+                ev(date(2022, 5, 20), EventType.BUY, "100", "50"),  # blocks it
+                ev(date(2023, 6, 10), EventType.SELL, "50", "50"),
+                ev(date(2023, 6, 20), EventType.SELL, "50", "50"),
+                # Inside the window of BOTH sales, but it is still only 40 shares.
+                ev(date(2023, 8, 5), EventType.VEST, "40", "50"),
+                *extra,
+            ]
+        )
+        return engine
+
+    def test_a_vest_shared_by_two_sale_dates_replaces_its_shares_only_once(self):
+        """100 shares sold, 40 reacquired: 60 were definitively transmitted."""
+        engine = self._two_sale_dates_one_vest()
+
+        assert engine.get_yearly_summary(2023).unlocked_historical_losses == Decimal("-3000.0000")
+        assert sum(
+            (lot.deferred_wash_sale_loss for lot in engine.lot_ledger), Decimal("0")
+        ) == Decimal("-2000.0000")
+
+    def test_and_selling_that_vest_cleanly_releases_the_rest(self):
+        engine = self._two_sale_dates_one_vest(ev(date(2023, 10, 20), EventType.SELL, "40", "50"))
+
+        assert engine.get_yearly_summary(2023).unlocked_historical_losses == Decimal("-5000.0000")
+        assert all(lot.deferred_wash_sale_loss == Decimal("0") for lot in engine.lot_ledger)
