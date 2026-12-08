@@ -1026,3 +1026,606 @@ class TestTheDeferralsSectionAccountsForARenuncia:
         section = html[start : html.index("<h2", start + 10)]
 
         assert "renuncia" not in section.lower()
+
+
+# --- The report as a reviewer reads it ---------------------------------------
+
+
+def _ev(d, kind, shares, price, fees="0"):
+    return StockEvent(
+        event_date=d,
+        event_type=kind,
+        shares=Decimal(shares),
+        price_usd=Decimal(price),
+        fx_rate=Decimal("1"),
+        fees_usd=Decimal(fees),
+    )
+
+
+def _released_deferral_engine():
+    """A €5,000 loss deferred in 2023 and integrated by a clean exit in 2024."""
+    engine = TaxEngine(release_policy="definitive")
+    engine.process_all(
+        [
+            _ev(date(2022, 1, 10), EventType.BUY, "100", "100"),
+            _ev(date(2023, 5, 10), EventType.SELL, "100", "50"),  # loss -5000
+            _ev(date(2023, 5, 20), EventType.BUY, "100", "50"),  # defers it
+            _ev(date(2024, 9, 10), EventType.SELL, "100", "50"),  # clean exit
+        ]
+    )
+    return engine
+
+
+def _row_rounding_engine():
+    """Lots whose cost does not land on a cent: the rows round, the total does not.
+
+    Three lots of 1 share at €10.004 cost €30.012; the rows print €10.00 each.
+    """
+    engine = TaxEngine()
+    engine.process_all(
+        [
+            _ev(date(2023, 1, 10), EventType.BUY, "1", "10.004"),
+            _ev(date(2023, 2, 10), EventType.BUY, "1", "10.004"),
+            _ev(date(2023, 3, 10), EventType.BUY, "1", "10.004"),
+            _ev(date(2023, 6, 10), EventType.SELL, "3", "20"),
+        ]
+    )
+    return engine
+
+
+def _purchase_fee_engine():
+    """A purchase commission, which Art. 35 LIRPF adds to the acquisition value."""
+    engine = TaxEngine()
+    engine.process_all(
+        [
+            _ev(date(2021, 1, 10), EventType.BUY, "100", "100", fees="7"),
+            _ev(date(2022, 5, 10), EventType.SELL, "50", "120", fees="3"),
+            _ev(date(2023, 5, 10), EventType.SELL, "50", "120", fees="3"),
+        ]
+    )
+    return engine
+
+
+def _renounced_and_pending_portfolio():
+    """Origin 2023: €5,000 released in 2024 but renounced, €500 still deferred."""
+    from tax_engine.portfolio import run_portfolio
+
+    def ev(d, kind, shares, price, isin):
+        return StockEvent(
+            event_date=d,
+            event_type=kind,
+            shares=Decimal(shares),
+            price_usd=Decimal(price),
+            fx_rate=Decimal("1"),
+            isin=isin,
+            symbol=isin,
+            broker="E*TRADE",
+        )
+
+    portfolio = run_portfolio(
+        [
+            ev(date(2022, 1, 10), EventType.BUY, "100", "100", "AAA"),
+            ev(date(2023, 5, 10), EventType.SELL, "100", "50", "AAA"),
+            ev(date(2023, 5, 20), EventType.BUY, "100", "50", "AAA"),
+            ev(date(2024, 9, 10), EventType.SELL, "100", "50", "AAA"),
+            ev(date(2022, 2, 1), EventType.BUY, "10", "100", "BBB"),
+            ev(date(2023, 3, 1), EventType.SELL, "10", "50", "BBB"),
+            ev(date(2023, 3, 10), EventType.BUY, "10", "50", "BBB"),
+        ]
+    )
+    portfolio.aggregate.closed_years = {2023: {"blocked_losses": Decimal("-500.00")}}
+    portfolio.aggregate.apply_closed_year_forfeits(
+        mirror_engines=[r.engine for r in portfolio.results]
+    )
+    return portfolio
+
+
+def _declare_years(engine, max_year=2025):
+    renderer = ReportRenderer(engine)
+    rows = renderer._transmisiones_context(max_year=max_year)["transm_rows"]
+    loss_ctx = renderer._loss_context(None, None, max_year=max_year)
+    years = renderer._hacienda_summary_context(rows, loss_ctx, None, None, max_year=max_year)
+    return {y["year"]: y for y in years["hacienda_years"]}
+
+
+def _section(html: str, title: str) -> str:
+    start = html.index(title)
+    end = html.find("<h2", start + len(title))
+    return html[start : end if end != -1 else len(html)]
+
+
+class TestAnIntegratedDeferralIsALineOfItsYear:
+    """The year a deferred loss is integrated has to show it being subtracted.
+
+    Without that line the year's block reads transmission − acquisition − fees
+    and arrives at a figure thousands of euros away from the saldo printed under
+    it, with nothing on the page saying why.
+    """
+
+    def test_the_year_that_integrates_it_states_the_amount(self):
+        assert _declare_years(_released_deferral_engine())[2024]["released"] == Decimal("5000")
+
+    def test_and_the_year_the_loss_came_from(self):
+        year = _declare_years(_released_deferral_engine())[2024]
+
+        assert year["released_origins"] == [(2023, Decimal("5000"))]
+
+    def test_the_year_that_deferred_it_integrates_nothing(self):
+        assert _declare_years(_released_deferral_engine())[2023]["released"] == Decimal("0")
+
+    def test_the_spanish_block_prints_the_line(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        block = html[html.index("Ejercicio 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "Se resta: pérdidas diferidas de ejercicios anteriores" in block
+        assert "−5.000,00\xa0€" in block
+        assert "2023" in block
+
+    def test_the_english_block_prints_the_line(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="en", max_year=2025
+        )
+        block = html[html.index("Tax Year 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "Less: losses deferred in earlier years" in block
+        assert "−€5,000.00" in block
+
+    def test_a_year_with_nothing_integrated_has_no_such_line(self):
+        html = ReportRenderer(_row_rounding_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "Se resta: pérdidas diferidas" not in html
+
+
+class TestEachYearsBlockAddsUp:
+    """Every figure of a year's block has to lead, to the cent, to its saldo."""
+
+    def _chain(self, y) -> Decimal:
+        return (
+            y["transm_value"]
+            - y["acq_value"]
+            - y["fees"]
+            + y["blocked"]
+            - y["released"]
+            + y["rounding"]
+        )
+
+    def _assert_adds_up(self, engine):
+        years = _declare_years(engine)
+        assert years
+        for y in years.values():
+            assert self._chain(y) == y["saldo_neto"].quantize(Decimal("0.01")), y["year"]
+
+    def test_with_a_deferral_and_its_integration(self):
+        self._assert_adds_up(_released_deferral_engine())
+
+    def test_with_a_purchase_commission(self):
+        self._assert_adds_up(_purchase_fee_engine())
+
+    def test_with_rows_that_round(self):
+        self._assert_adds_up(_row_rounding_engine())
+
+    def test_a_purchase_commission_is_part_of_the_acquisition_value(self):
+        rows = ReportRenderer(_purchase_fee_engine())._transmisiones_context(max_year=2025)[
+            "transm_rows"
+        ]
+
+        assert [r["acq_value"] for r in rows] == [Decimal("5003.50"), Decimal("5003.50")]
+        assert all(r["transm_value"] - r["acq_value"] - r["fee"] == r["net"] for r in rows)
+
+    def test_a_purchase_commission_is_not_also_deducted_as_a_sale_expense(self):
+        years = _declare_years(_purchase_fee_engine())
+
+        assert years[2022]["fees"] == Decimal("3.00")
+
+    def test_a_cent_of_row_rounding_is_named_not_hidden(self):
+        y = _declare_years(_row_rounding_engine())[2023]
+
+        assert y["rounding"] == Decimal("-0.01")
+        html = ReportRenderer(_row_rounding_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        assert "Redondeo" in html
+
+    def test_no_rounding_line_when_the_figures_already_add_up(self):
+        assert _declare_years(_released_deferral_engine())[2024]["rounding"] == Decimal("0")
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        assert "Redondeo" not in html
+
+
+class TestTheYearlyTableSeparatesWhatWasIntegrated:
+    """Losses of the year and deferrals integrated from earlier years, apart.
+
+    One "deductible losses" column that silently adds the two cannot be checked
+    against the sales of the year.
+    """
+
+    def _table(self, lang: str) -> str:
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang=lang, max_year=2025
+        )
+        title = "Resumen Fiscal Anual" if lang == "es" else "Yearly Tax Summary"
+        return _section(html, title)
+
+    def test_spanish_has_the_column(self):
+        assert "Diferidas de Años Anteriores Integradas" in self._table("es")
+
+    def test_english_has_the_column(self):
+        assert "Earlier Deferrals Integrated" in self._table("en")
+
+    def test_the_integrating_year_shows_the_amount(self):
+        table = self._table("es")
+        row = table[table.index("<td>2024") :]
+        row = row[: row.index("</tr>")]
+
+        assert "-5.000,00\xa0€" in row
+
+    def test_the_table_says_how_a_row_adds_up(self):
+        assert "Ganancias + Pérdidas − Bloqueadas + Integradas" in self._table("es")
+
+
+class TestTheDeferralTrail:
+    """Where each deferred loss came from and where it went, by year of origin.
+
+    A reviewer checking a loss integrated this year needs to see that it is the
+    same loss a previous year left out, and that it is not counted twice.
+    """
+
+    def _rows(self, engine, max_year=2025):
+        return ReportRenderer(engine)._deferral_trail_context(max_year=max_year)[
+            "deferral_trail_rows"
+        ]
+
+    def test_an_integrated_deferral_names_the_year_that_took_it(self):
+        (row,) = self._rows(_released_deferral_engine())
+
+        assert row["origin_year"] == 2023
+        assert row["deferred"] == Decimal("5000")
+        assert row["integrated"] == Decimal("5000")
+        assert row["integrated_years"] == [2024]
+        assert row["forfeited"] == Decimal("0")
+        assert row["pending"] == Decimal("0")
+
+    def test_a_deferral_not_yet_integrated_is_pending(self):
+        cutoff = date.today().year - 1
+        (row,) = self._rows(_deferral_engine(), max_year=cutoff)
+
+        assert row["integrated"] == Decimal("0")
+        assert row["integrated_years"] == []
+        assert row["pending"] == Decimal("5000")
+
+    def test_a_renounced_release_is_neither_integrated_nor_pending(self):
+        portfolio = _renounced_and_pending_portfolio()
+        (row,) = self._rows(portfolio.aggregate)
+
+        assert row["deferred"] == Decimal("5500")
+        assert row["integrated"] == Decimal("0")
+        assert row["forfeited"] == Decimal("5000")
+        assert row["pending"] == Decimal("500")
+
+    def test_every_row_accounts_for_the_whole_deferral(self):
+        engines = [
+            _released_deferral_engine(),
+            _deferral_engine(),
+            _renounced_and_pending_portfolio().aggregate,
+        ]
+        for engine in engines:
+            for row in self._rows(engine):
+                assert row["deferred"] == row["integrated"] + row["forfeited"] + row["pending"]
+
+    def test_the_section_renders_even_when_nothing_is_left_pending(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        section = _section(html, "<h2>Origen y Destino de las Pérdidas Diferidas")
+        assert "2023" in section and "2024" in section
+        assert "5.000,00\xa0€" in section
+
+    def test_english_has_its_own_wording(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="en", max_year=2025
+        )
+
+        assert "Where Each Deferred Loss Came From and Went" in html
+
+    def test_a_report_with_no_deferrals_has_no_trail(self):
+        html = ReportRenderer(_row_rounding_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "Origen y Destino" not in html
+
+
+class TestTheDisposalTableClosesEachYear:
+    """The per-lot table has to be checkable against the year it feeds."""
+
+    def _ctx(self):
+        return ReportRenderer(_released_deferral_engine())._transmisiones_context(max_year=2025)
+
+    def test_each_year_has_a_subtotal_of_its_rows(self):
+        ctx = self._ctx()
+
+        for year, totals in ctx["transm_year_totals"].items():
+            rows = [r for r in ctx["transm_rows"] if r["transm_date"].year == year]
+            for key in ("acq_value", "transm_value", "fee", "net"):
+                assert totals[key] == sum((r[key] for r in rows), Decimal("0"))
+        assert sorted(ctx["transm_year_totals"]) == [2023, 2024]
+
+    def test_the_subtotals_are_the_figures_of_the_years_block(self):
+        ctx = self._ctx()
+        years = _declare_years(_released_deferral_engine())
+
+        for year, totals in ctx["transm_year_totals"].items():
+            assert totals["transm_value"] == years[year]["transm_value"]
+            assert totals["acq_value"] == years[year]["acq_value"]
+
+    def test_the_subtotals_are_printed(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "Subtotal 2023" in html
+        assert "Subtotal 2024" in html
+
+    def test_a_loss_the_two_month_rule_deferred_is_marked(self):
+        rows = self._ctx()["transm_rows"]
+
+        assert [r["deferred"] for r in rows] == [True, False]
+
+    def test_the_mark_is_explained(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        section = _section(html, "<h2>Detalle de Ganancias Patrimoniales")
+
+        assert "†" in section
+        assert "art. 33.5.f" in section
+
+    def test_no_mark_without_a_deferral(self):
+        html = ReportRenderer(_row_rounding_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "†" not in html
+
+
+class TestTheReportOpensWithItsSummary:
+    """One page a reviewer can read first; the detail that proves it comes after."""
+
+    def test_the_yearly_table_comes_before_the_methodology(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert html.index("Resumen Fiscal Anual") < html.index("<h2>Metodología")
+
+    def test_it_says_where_each_figure_is_proved(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        guide = html[html.index("Cómo leer este informe") : html.index("<h2>Metodología")]
+
+        assert "Qué declarar" in guide
+        assert "Origen y Destino" in guide
+        assert "Detalle de Ganancias Patrimoniales" in guide
+
+    def test_the_guide_does_not_point_at_a_section_that_is_not_there(self):
+        html = ReportRenderer(_row_rounding_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+        guide = html[html.index("Cómo leer este informe") : html.index("<h2>Metodología")]
+
+        assert "Origen y Destino" not in guide
+
+    def test_english_has_the_guide_too(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="en", max_year=2025
+        )
+
+        assert html.index("Yearly Tax Summary") < html.index("<h2>Methodology")
+        assert "How to read this report" in html
+
+    def test_the_year_in_progress_is_marked_in_the_table(self):
+        current = date.today().year
+        table = _section(_rendered_through(current), "Resumen Fiscal Anual")
+
+        assert f"<td>{current} (provisional)</td>" in table
+
+    def test_a_complete_year_is_not_marked(self):
+        current = date.today().year
+        table = _section(_rendered_through(current), "Resumen Fiscal Anual")
+
+        assert f"<td>{current - 1}</td>" in table
+
+
+class TestASubCentLeftoverIsNotAnIntegration:
+    """A renuncia is settled in cents and can leave a fraction of a cent behind.
+
+    That fraction prints as 0,00 €. Naming its year as one that "integrates" the
+    loss would tell the reviewer a renounced deferral was deducted after all.
+    """
+
+    def _engine(self):
+        engine = _released_deferral_engine()
+        engine.yearly_summaries[2024].unlocked_losses_by_origin[2022] = Decimal("-0.0004")
+        return engine
+
+    def test_the_years_block_does_not_list_it_as_an_origin(self):
+        year = _declare_years(self._engine())[2024]
+
+        assert year["released_origins"] == [(2023, Decimal("5000"))]
+
+    def test_the_trail_has_no_row_for_it(self):
+        rows = ReportRenderer(self._engine())._deferral_trail_context(max_year=2025)[
+            "deferral_trail_rows"
+        ]
+
+        assert [r["origin_year"] for r in rows] == [2023]
+        assert rows[0]["integrated_years"] == [2024]
+
+
+def _filed_year_engine(declared_net: str = "-5000"):
+    """2023 was filed deducting a €5,000 loss that Art. 33.5.f deferred.
+
+    The recalculation gives 0 for 2023; the return said ``declared_net``. The
+    later release of that loss is renounced, as the taxpayer chose not to amend.
+    """
+    engine = _released_deferral_engine()
+    engine.closed_years = {
+        2023: {"net_gain_loss": Decimal(declared_net), "blocked_losses": Decimal("0")}
+    }
+    engine.apply_closed_year_forfeits()
+    return engine
+
+
+class TestFiledYearsAreSetAgainstTheRecalculation:
+    """A filed year can differ from what the engine now computes for it.
+
+    The report used both figures — the recalculated saldo in one table, the
+    declared one behind the savings base — and said so nowhere. A reviewer who
+    holds the filed return finds the gap on their own; the report has to state
+    it, and say how much of it is the two-month rule.
+    """
+
+    def _rows(self, engine, max_year=2025):
+        return ReportRenderer(engine)._closed_years_context(max_year=max_year)["closed_year_rows"]
+
+    def test_a_filed_year_shows_both_figures_and_the_gap(self):
+        (row,) = self._rows(_filed_year_engine())
+
+        assert row["year"] == 2023
+        assert row["declared"] == Decimal("-5000")
+        assert row["recomputed"] == Decimal("0")
+        assert row["difference"] == Decimal("5000")
+
+    def test_the_part_due_to_the_two_month_rule_is_separated(self):
+        (row,) = self._rows(_filed_year_engine(declared_net="-5010"))
+
+        assert row["difference"] == Decimal("5010")
+        assert row["deferral_part"] == Decimal("5000")
+        assert row["other"] == Decimal("10")
+
+    def test_a_year_filed_as_recalculated_is_listed_with_no_gap(self):
+        engine = _released_deferral_engine()
+        engine.closed_years = {
+            2023: {"net_gain_loss": Decimal("0"), "blocked_losses": Decimal("-5000")}
+        }
+        (row,) = self._rows(engine)
+
+        assert (row["difference"], row["deferral_part"], row["other"]) == (0, 0, 0)
+
+    def test_a_year_outside_the_report_window_is_left_out(self):
+        assert self._rows(_filed_year_engine(), max_year=2022) == []
+
+    def test_the_section_is_printed(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        section = _section(html, "<h2>Ejercicios ya Presentados")
+
+        assert "-5.000,00\xa0€" in section
+        assert "5.000,00\xa0€" in section
+        assert "art. 33.5.f" in section
+
+    def test_english_has_its_own_wording(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="en", max_year=2025)
+
+        assert "<h2>Years Already Filed: Declared versus Recomputed" in html
+
+    def test_the_guide_points_at_it(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        guide = html[html.index("Cómo leer este informe") : html.index("<h2>Metodología")]
+
+        assert "Ejercicios ya Presentados" in guide
+
+    def test_a_report_with_no_filed_years_has_no_such_section(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "Ejercicios ya Presentados" not in html
+
+    def test_the_years_block_names_the_declared_saldo_its_base_starts_from(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        block = html[html.index("Ejercicio 2023") :]
+        block = block[: block.index("</table>")]
+
+        assert "Saldo declarado en la autoliquidación presentada" in block
+        assert "-5.000,00\xa0€" in block
+
+    def test_a_year_filed_as_recalculated_needs_no_such_line(self):
+        engine = _released_deferral_engine()
+        engine.closed_years = {
+            2023: {"net_gain_loss": Decimal("0"), "blocked_losses": Decimal("-5000")}
+        }
+        html = ReportRenderer(engine).generate_html_content(lang="es", max_year=2025)
+
+        assert "Saldo declarado en la autoliquidación presentada" not in html
+
+
+class TestARenunciaShowsTheYearThatBoreIt:
+    """A renounced loss has to be visible in the year whose base it did not reduce.
+
+    "Renounced" on its own is a claim. The year that would have integrated the
+    loss, printed with the amount it gave up, is what lets a reviewer check that
+    the loss deducted early was not deducted again.
+    """
+
+    def test_the_trail_names_the_year_that_would_have_integrated_it(self):
+        (row,) = ReportRenderer(_filed_year_engine())._deferral_trail_context(max_year=2025)[
+            "deferral_trail_rows"
+        ]
+
+        assert row["forfeited_years"] == [(2024, Decimal("5000"))]
+
+    def test_the_trail_prints_that_year(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        section = _section(html, "<h2>Origen y Destino de las Pérdidas Diferidas")
+
+        assert "Ejercicio que la habría integrado" in section
+        assert "2024" in section
+
+    def test_the_year_that_bore_it_says_so_in_its_block(self):
+        years = _declare_years_with_closed(_filed_year_engine())
+
+        assert years[2024]["forfeited"] == Decimal("5000")
+        assert years[2024]["forfeited_origins"] == [2023]
+        assert years[2023]["forfeited"] == Decimal("0")
+
+    def test_the_block_prints_it_as_not_subtracted(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        block = html[html.index("Ejercicio 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "No se restan" in block
+        assert "5.000,00\xa0€" in block
+        assert "2023" in block
+
+    def test_english_prints_it_too(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="en", max_year=2025)
+        block = html[html.index("Tax Year 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "Not subtracted" in block
+
+    def test_no_such_line_without_a_renuncia(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "No se restan" not in html
+        assert "Ejercicio que la habría integrado" not in html
+
+
+def _declare_years_with_closed(engine, max_year=2025):
+    renderer = ReportRenderer(engine)
+    rows = renderer._transmisiones_context(max_year=max_year)["transm_rows"]
+    loss_ctx = renderer._loss_context(None, None, max_year=max_year)
+    years = renderer._hacienda_summary_context(rows, loss_ctx, None, None, max_year=max_year)
+    return {y["year"]: y for y in years["hacienda_years"]}

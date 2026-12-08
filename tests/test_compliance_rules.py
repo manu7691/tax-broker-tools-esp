@@ -1216,3 +1216,41 @@ class TestRolloverRespectsReplacementCapacity:
 
         assert engine.get_yearly_summary(2023).unlocked_historical_losses == Decimal("-5000.0000")
         assert all(lot.deferred_wash_sale_loss == Decimal("0") for lot in engine.lot_ledger)
+
+
+class TestAForfeitRemembersTheYearItWouldHaveReducedTheBase:
+    """A renounced release is given up in a specific year, and that year is on record.
+
+    Knowing only the origin says which loss was renounced. Showing that the
+    renuncia was actually borne needs the other half: the year whose base was
+    not reduced because of it.
+    """
+
+    HISTORY = TestClosedYearForfeits.HISTORY
+
+    def _engine(self) -> TaxEngine:
+        engine = TaxEngine()
+        engine.process_all(list(self.HISTORY))
+        engine.closed_years = {2022: {"blocked_losses": Decimal("0.00")}}
+        return engine
+
+    def test_the_year_of_the_release_is_recorded_with_its_origin(self):
+        engine = self._engine()
+
+        engine.apply_closed_year_forfeits()
+
+        assert engine.forfeited_by_year == {2023: {2022: Decimal("5000.00")}}
+
+    def test_applying_the_renuncia_twice_does_not_record_it_twice(self):
+        engine = self._engine()
+
+        engine.apply_closed_year_forfeits()
+        engine.apply_closed_year_forfeits()
+
+        assert engine.forfeited_by_year == {2023: {2022: Decimal("5000.00")}}
+
+    def test_nothing_is_recorded_without_a_renuncia(self):
+        engine = TaxEngine()
+        engine.process_all(list(self.HISTORY))
+
+        assert engine.forfeited_by_year == {}

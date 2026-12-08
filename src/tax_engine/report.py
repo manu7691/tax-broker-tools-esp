@@ -194,6 +194,26 @@ _ENV.filters["tetype"] = _translate_event_type
 _ENV.filters["tnotes"] = _translate_notes
 
 
+def _cents(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(Decimal("0.01"), ROUND_HALF_UP)
+
+
+def _claim_pending_at(claim: Any, when: date) -> Decimal:
+    """What a deferral claim still held back on ``when``.
+
+    Before it attached, the deferral did not exist. After that it is the amount
+    less everything settled by then — freed (``releases``) and rolled onto
+    successor shares (``rollovers``), which is why both halves carry dates.
+    """
+    if when < claim.anchor_date:
+        return Decimal("0")
+    settled = sum(
+        (amount for on, amount in claim.releases + claim.rollovers if on <= when),
+        Decimal("0"),
+    )
+    return Decimal(claim.amount - settled)
+
+
 class ReportRenderer:
     """Renders a processed :class:`TaxEngine` into reports and console output."""
 
@@ -462,24 +482,11 @@ class ReportRenderer:
         cutoff = date(max_year, 12, 31) if max_year is not None else date.today()
         today = date.today()
 
-        def pending_at(claim: Any, when: date) -> Decimal:
-            # Before it attached, the deferral did not exist. After that it is the
-            # amount less everything settled by then — freed (``releases``) and
-            # rolled onto successor shares (``rollovers``), which is why both
-            # halves have to carry dates.
-            if when < claim.anchor_date:
-                return Decimal("0")
-            settled = sum(
-                (amount for on, amount in claim.releases + claim.rollovers if on <= when),
-                Decimal("0"),
-            )
-            return Decimal(claim.amount - settled)
-
         rows: list[dict[str, Any]] = []
         for lot in self.engine.lot_ledger:
             for claim in lot.deferred_claims:
-                at_cutoff = pending_at(claim, cutoff)
-                at_today = pending_at(claim, today)
+                at_cutoff = _claim_pending_at(claim, cutoff)
+                at_today = _claim_pending_at(claim, today)
                 if at_cutoff == 0 and at_today == 0:
                     continue
                 rows.append(
@@ -515,6 +522,137 @@ class ReportRenderer:
                 "pending_cutoff": sum((r["pending_cutoff"] for r in rows), Decimal("0")),
                 "pending_today": sum((r["pending_today"] for r in rows), Decimal("0")),
             },
+        }
+
+    def _deferral_trail_context(self, max_year: int | None = None) -> dict[str, Any]:
+        """Each Art. 33.5.f deferral by year of origin: how much, and what became of it.
+
+        The yearly table shows a deferral leaving one year and a release entering
+        another, but nothing ties the two. A reviewer checking a loss integrated
+        this year needs to see it is the loss an earlier year left out, once.
+        A deferral can only end three ways — integrated in a later year, renounced,
+        or still pending at the cutoff — so the three columns add up to the amount
+        deferred, and that sum is the check.
+        """
+        cents = Decimal("0.01")
+        cutoff = date(max_year, 12, 31) if max_year is not None else date.today()
+        summaries = [
+            s
+            for s in self.engine.get_all_yearly_summaries()
+            if max_year is None or s.year <= max_year
+        ]
+
+        deferred = {s.year: abs(s.blocked_losses) for s in summaries if s.blocked_losses}
+        integrated: dict[int, Decimal] = {}
+        integrated_years: dict[int, list[int]] = {}
+        for s in summaries:
+            for origin, amount in s.unlocked_losses_by_origin.items():
+                # A renuncia is settled in cents and can leave a fraction of one
+                # behind; that is not a year integrating the loss.
+                if _cents(amount):
+                    integrated[origin] = integrated.get(origin, Decimal("0")) + abs(amount)
+                    integrated_years.setdefault(origin, []).append(s.year)
+        pending: dict[int, Decimal] = {}
+        for lot in self.engine.lot_ledger:
+            for claim in lot.deferred_claims:
+                amount = _claim_pending_at(claim, cutoff)
+                if amount:
+                    pending[claim.origin_year] = (
+                        pending.get(claim.origin_year, Decimal("0")) + amount
+                    )
+
+        rows: list[dict[str, Any]] = []
+        for origin in sorted(set(deferred) | set(integrated) | set(pending)):
+            row_deferred = deferred.get(origin, Decimal("0")).quantize(cents, ROUND_HALF_UP)
+            row_integrated = integrated.get(origin, Decimal("0")).quantize(cents, ROUND_HALF_UP)
+            # Claims carry the loss with its sign; this table works in amounts.
+            row_pending = abs(pending.get(origin, Decimal("0"))).quantize(cents, ROUND_HALF_UP)
+            # A renounced release is recorded by origin, whenever it would have
+            # been integrated. Inside a report window that ends before that date
+            # the loss is still pending, so it cannot also count as renounced.
+            unaccounted = max(row_deferred - row_integrated - row_pending, Decimal("0"))
+            row_forfeited = min(
+                self.engine.forfeited_releases.get(origin, Decimal("0")).quantize(
+                    cents, ROUND_HALF_UP
+                ),
+                unaccounted,
+            )
+            if not (row_deferred or row_integrated or row_pending):
+                continue
+            forfeited_years = (
+                sorted(
+                    (year, _cents(by_origin[origin]))
+                    for year, by_origin in self.engine.forfeited_by_year.items()
+                    if origin in by_origin and (max_year is None or year <= max_year)
+                )
+                if row_forfeited
+                else []
+            )
+            rows.append(
+                {
+                    "origin_year": origin,
+                    "deferred": row_deferred,
+                    "integrated": row_integrated,
+                    "integrated_years": sorted(integrated_years.get(origin, [])),
+                    "forfeited": row_forfeited,
+                    "forfeited_years": forfeited_years,
+                    "pending": row_pending,
+                }
+            )
+        return {
+            "deferral_trail_rows": rows,
+            "deferral_trail_cutoff": cutoff,
+            "deferral_trail_totals": {
+                key: sum((r[key] for r in rows), Decimal("0"))
+                for key in ("deferred", "integrated", "forfeited", "pending")
+            },
+        }
+
+    def _closed_years_context(self, max_year: int | None = None) -> dict[str, Any]:
+        """Filed years: the saldo that was declared against the one now computed.
+
+        A closed year is never rewritten — the savings-base tables keep using the
+        figure that was filed — but the yearly table prints the recalculation, so
+        the two can differ on the same page. This states both, the gap, and how
+        much of the gap is losses Art. 33.5.f deferred that the return deducted;
+        the rest is whatever else the recalculation moved.
+        """
+        rows: list[dict[str, Any]] = []
+        for year in sorted(self.engine.closed_years):
+            filed = self.engine.closed_years[year]
+            if "net_gain_loss" not in filed or (max_year is not None and year > max_year):
+                continue
+            summary = self.engine.yearly_summaries.get(year)
+            declared = _cents(Decimal(str(filed["net_gain_loss"])))
+            recomputed = _cents(summary.net_gain_loss) if summary else Decimal("0.00")
+            difference = recomputed - declared
+            deferral_part = Decimal("0.00")
+            if "blocked_losses" in filed:
+                deferred_now = abs(_cents(summary.blocked_losses)) if summary else Decimal("0.00")
+                deferred_filed = abs(_cents(Decimal(str(filed["blocked_losses"]))))
+                deferral_part = deferred_now - deferred_filed
+            rows.append(
+                {
+                    "year": year,
+                    "declared": declared,
+                    "recomputed": recomputed,
+                    "difference": difference,
+                    "deferral_part": deferral_part,
+                    "other": difference - deferral_part,
+                }
+            )
+        return {
+            "closed_year_rows": rows,
+            "closed_year_differs": any(r["difference"] for r in rows),
+            "closed_year_has_other": any(r["other"] for r in rows),
+            "closed_year_forfeited": sum(
+                (
+                    amount
+                    for origin, amount in self.engine.forfeited_releases.items()
+                    if max_year is None or origin <= max_year
+                ),
+                Decimal("0"),
+            ),
         }
 
     def _espp_exposure_context(self, max_year: int | None = None) -> dict[str, Any]:
@@ -702,7 +840,7 @@ class ReportRenderer:
             and pe.fifo_matches
             and (max_year is None or pe.event.event_date.year <= max_year)
         ]
-        rows = []
+        rows: list[dict[str, Any]] = []
         total_net = Decimal("0")
         for pe in sells:
             e = pe.event
@@ -712,10 +850,15 @@ class ReportRenderer:
                 else Decimal("0")
             )
             for m in pe.fifo_matches:
-                acq_value = (m.acquisition_price_eur * m.shares).quantize(
+                transm_exact = e.price_eur * m.shares
+                transm_value = transm_exact.quantize(Decimal("0.01"), ROUND_HALF_UP)
+                # Art. 35.1 LIRPF: the acquisition value includes the costs of the
+                # purchase. The match's result is already net of them, so the value
+                # that produced it is what the sale fetched minus that result —
+                # not the bare price paid, which would leave the row not adding up.
+                acq_value = (transm_exact - m.realized_gain_loss).quantize(
                     Decimal("0.01"), ROUND_HALF_UP
                 )
-                transm_value = (e.price_eur * m.shares).quantize(Decimal("0.01"), ROUND_HALF_UP)
                 fee_alloc = (
                     (sale_fees_eur * m.shares / e.shares).quantize(Decimal("0.01"), ROUND_HALF_UP)
                     if e.shares > 0
@@ -733,8 +876,21 @@ class ReportRenderer:
                         "transm_value": transm_value,
                         "fee": fee_alloc,
                         "net": net,
+                        # Art. 33.5.f held this loss back on the day of the sale.
+                        "deferred": net < 0 and "Wash Sale Blocked" in e.notes,
                     }
                 )
+        # Grouped by year so each one can close with a subtotal; the sort is
+        # stable, so rows keep their order within the year.
+        rows.sort(key=lambda r: r["transm_date"].year)
+        year_totals: dict[int, dict[str, Decimal]] = {}
+        for r in rows:
+            totals = year_totals.setdefault(
+                r["transm_date"].year,
+                {key: Decimal("0") for key in ("acq_value", "transm_value", "fee", "net")},
+            )
+            for key in totals:
+                totals[key] += r[key]
         # Each row is rounded to cents on its own — including its prorated share
         # of the sale's fee — so the column can drift a cent or two from the
         # figure every aggregate table shows, which rounds once at the end. The
@@ -751,6 +907,8 @@ class ReportRenderer:
         ).quantize(Decimal("0.01"), ROUND_HALF_UP)
         return {
             "transm_rows": rows,
+            "transm_year_totals": year_totals,
+            "transm_has_deferred": any(r["deferred"] for r in rows),
             "transm_total": total_net,
             "transm_total_aggregate": aggregate,
         }
@@ -763,6 +921,7 @@ class ReportRenderer:
         espp_early_sale_discounts: dict[int, Decimal] | None,
         max_year: int | None = None,
         crypto_summaries: dict[int, YearlyTaxSummary] | None = None,
+        closed_year_rows: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Per-year "what to declare" view-model grouping the three IRPF buckets.
 
@@ -797,6 +956,11 @@ class ReportRenderer:
         # the saldo reconciles with the base (raw disposal nets include blocked
         # losses that the base excludes).
         summary_by_year = {s.year: s for s in self.engine.get_all_yearly_summaries()}
+        # A filed year whose declared saldo differs from the recalculation: the
+        # integrated base starts from the declared one, so the block has to say so.
+        declared_by_year = {
+            r["year"]: r["declared"] for r in closed_year_rows or [] if r["difference"]
+        }
 
         years: set[int] = {r["transm_date"].year for r in transm_rows}
         years |= set(base_by_year)
@@ -816,10 +980,32 @@ class ReportRenderer:
             transm_value = sum((r["transm_value"] for r in sells), Decimal("0"))
             acq_value = sum((r["acq_value"] for r in sells), Decimal("0"))
             summary = summary_by_year.get(y)
-            fees = summary.total_fees_eur if summary else Decimal("0")
+            # Only the costs of selling: those of buying are already inside the
+            # acquisition value above (Art. 35 LIRPF), and would count twice here.
+            fees = summary.disposal_fees_eur if summary else Decimal("0")
             # blocked_losses is stored negative; show the add-back as positive.
             blocked = -summary.blocked_losses if summary else Decimal("0")
+            # Deferrals from earlier years integrated in this one (stored negative).
+            released = -summary.unlocked_historical_losses if summary else Decimal("0")
+            released_origins = (
+                sorted(
+                    (origin, -amount)
+                    for origin, amount in summary.unlocked_losses_by_origin.items()
+                    if _cents(amount)
+                )
+                if summary
+                else []
+            )
             saldo_neto = summary.net_gain_loss if summary else Decimal("0")
+            # Deferrals this year would have integrated but renounces: not part of
+            # the sum, shown so the year that bore the renuncia can be checked.
+            forfeited_here = self.engine.forfeited_by_year.get(y, {})
+            # The lines above are each rounded to cents — the two values lot by
+            # lot — while the saldo is rounded once. What is left over is named on
+            # its own line, so the block adds up as printed.
+            rounding = _cents(saldo_neto) - (
+                transm_value - acq_value - _cents(fees) + _cents(blocked) - _cents(released)
+            )
             cs = crypto_summaries.get(y) if crypto_summaries else None
             si = savings_income.get(y) if savings_income else None
             rows.append(
@@ -833,7 +1019,13 @@ class ReportRenderer:
                     "acq_value": acq_value,
                     "fees": fees,
                     "blocked": blocked,
+                    "released": released,
+                    "released_origins": released_origins,
+                    "rounding": rounding,
                     "saldo_neto": saldo_neto,
+                    "declared_saldo": declared_by_year.get(y),
+                    "forfeited": sum(forfeited_here.values(), Decimal("0")),
+                    "forfeited_origins": sorted(forfeited_here),
                     # Crypto net G/L for the year (distinct casilla — "otros
                     # elementos patrimoniales"); None when no crypto is supplied.
                     "crypto_saldo": cs.net_gain_loss if cs else None,
@@ -977,6 +1169,9 @@ class ReportRenderer:
         # Deferrals are a live balance, not a yearly figure, so this section runs
         # on the whole lot ledger regardless of the report's year window.
         ctx.update(self._deferrals_context(max_year=max_year))
+        ctx.update(self._deferral_trail_context(max_year=max_year))
+        closed_ctx = self._closed_years_context(max_year=max_year)
+        ctx.update(closed_ctx)
         ctx.update(self._espp_exposure_context(max_year=max_year))
 
         if multi_broker:
@@ -1010,6 +1205,7 @@ class ReportRenderer:
                 espp_early_sale_discounts,
                 max_year=max_year,
                 crypto_summaries=crypto_summaries,
+                closed_year_rows=closed_ctx["closed_year_rows"],
             )
         )
 

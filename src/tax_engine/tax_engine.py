@@ -88,6 +88,10 @@ class TaxEngine:
         # explicitly instead of leaving it as an unexplained gap between the
         # gross realized result and the computable one.
         self.forfeited_releases: dict[int, Decimal] = {}
+        # The same renounced amounts, by the year that would have integrated them:
+        # ``{release_year: {origin_year: amount}}``. The origin says which loss was
+        # given up; this says which year's base was not reduced because of it.
+        self.forfeited_by_year: dict[int, dict[int, Decimal]] = {}
         self.state = TaxEngineState()
         self.processed_events: list[ProcessedEvent] = []
         # Every lot ever acquired, in chronological order. ``state.lots`` is the
@@ -781,13 +785,18 @@ class TaxEngine:
 
     @staticmethod
     def _spend_forfeit_budget(
-        budget: dict[int, Decimal], summaries: list[YearlyTaxSummary]
+        budget: dict[int, Decimal],
+        summaries: list[YearlyTaxSummary],
+        by_year: dict[int, dict[int, Decimal]] | None = None,
     ) -> dict[int, Decimal]:
         """Drop releases from ``summaries`` (oldest year first) until ``budget`` runs out.
 
         ``budget`` is consumed in place, so a caller can hand the *same* budget to
         two disjoint sets of summaries describing the same facts (the portfolio
         rollup and the per-security engines behind it) by passing a copy to each.
+
+        ``by_year``, when given, also receives each amount under the year whose
+        release it was taken from.
         """
         forfeited: dict[int, Decimal] = {}
         for summary in sorted(summaries, key=lambda s: s.year):
@@ -799,6 +808,9 @@ class TaxEngine:
                 take = min(abs(amount), left)
                 budget[origin] = left - take
                 forfeited[origin] = forfeited.get(origin, Decimal("0")) + take
+                if by_year is not None:
+                    of_year = by_year.setdefault(summary.year, {})
+                    of_year[origin] = of_year.get(origin, Decimal("0")) + take
                 summary.unlocked_historical_losses += take
                 remaining = amount + take
                 if remaining == 0:
@@ -838,7 +850,9 @@ class TaxEngine:
                 [s for eng in mirror_engines for s in eng.yearly_summaries.values()],
             )
 
-        forfeited = self._spend_forfeit_budget(budget, list(self.yearly_summaries.values()))
+        forfeited = self._spend_forfeit_budget(
+            budget, list(self.yearly_summaries.values()), by_year=self.forfeited_by_year
+        )
         for origin, amount in forfeited.items():
             self.forfeited_releases[origin] = (
                 self.forfeited_releases.get(origin, Decimal("0")) + amount

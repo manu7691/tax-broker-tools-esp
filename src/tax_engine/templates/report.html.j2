@@ -70,7 +70,7 @@
 </ul>
 {%- endfor %}
 {%- endmacro -%}
-<html><head><style>body { font-family: sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }* { box-sizing: border-box; }table { border-collapse: collapse; width: 100%; margin-bottom: 20px; font-size: 12px; }th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }td.tipo, th.tipo { overflow-wrap: anywhere; word-break: break-word; }.ledger { font-size: 9px; }.ledger td.tipo, .ledger th.tipo { width: 200px; }.ledger td, .ledger th { padding: 4px; }th { background-color: #f2f2f2; }h1, h2, h3 { color: #333; }.gain { color: green; }.loss { color: red; }code { background-color: #f4f4f4; padding: 2px 4px; border-radius: 4px; }h2 { page-break-before: always; }h2:first-of-type { page-break-before: avoid; }h2, h3 { page-break-after: avoid; }table { page-break-inside: auto; }tr, li { page-break-inside: avoid; }</style></head><body>
+<html><head><style>body { font-family: sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }* { box-sizing: border-box; }table { border-collapse: collapse; width: 100%; margin-bottom: 20px; font-size: 12px; }th, td { border: 1px solid #ddd; padding: 6px; text-align: left; }td.tipo, th.tipo { overflow-wrap: anywhere; word-break: break-word; }.ledger { font-size: 9px; }.yearly { font-size: 10px; }.yearly td, .yearly th { padding: 5px 4px; }.ledger td.tipo, .ledger th.tipo { width: 200px; }.ledger td, .ledger th { padding: 4px; }th { background-color: #f2f2f2; }h1, h2, h3 { color: #333; }.gain { color: green; }.loss { color: red; }code { background-color: #f4f4f4; padding: 2px 4px; border-radius: 4px; }h2 { page-break-before: always; }h2:first-of-type { page-break-before: avoid; }h2, h3 { page-break-after: avoid; }table { page-break-inside: auto; }tr, li { page-break-inside: avoid; }</style></head><body>
 <h1>{{ 'Informe Fiscal de España (FIFO)' if is_es else 'Spanish Tax Report' }}</h1>
 <p>{{ 'Generado el' if is_es else 'Generated on' }}: {{ today_str }}</p>
 <p style='font-size: 11px; color: #555; background-color: #f4f4f4; padding: 8px; border-left: 4px solid #999;'>
@@ -92,6 +92,67 @@
 {%- endif %}
 {%- endif %}
 </p>
+{# ---- Yearly Tax Summary: the page a reviewer reads first ---- #}
+<h2>{{ 'Resumen Fiscal Anual (Modelo 100 - Base Imponible del Ahorro)' if is_es else 'Yearly Tax Summary (Modelo 100 - Savings Base)' }}</h2>
+<table class='yearly'>
+{%- if not is_es %}
+<tr><th>Year</th><th>Total Gains</th><th>Total Losses</th><th>Blocked Losses (2-month rule)</th><th>Earlier Deferrals Integrated</th><th>Deductible Losses</th><th>Fees Deducted</th><th>Net Taxable Savings Base</th><th>Estimated Tax (Isolated)*</th></tr>
+{%- else %}
+<tr><th>Año</th><th>Ganancias Totales</th><th>Pérdidas Totales</th><th>Pérdidas Bloqueadas (Regla 2 meses)</th><th>Diferidas de Años Anteriores Integradas</th><th>Pérdidas Deducibles</th><th>Gastos Deducidos</th><th>Base Imponible del Ahorro</th><th>Impuesto Estimado (Aislado)*</th></tr>
+{%- endif %}
+{%- for summary in summaries %}
+<tr>
+<td>{{ summary.year }}{% if summary.year == current_year %} (provisional){% endif %}</td>
+<td>{{ summary.total_gains | eur }}</td>
+<td>{{ summary.total_losses | eur }}</td>
+<td>{{ summary.blocked_losses | eur }}</td>
+<td>{{ summary.unlocked_historical_losses | eur }}</td>
+<td>{{ summary.deductible_losses | eur }}</td>
+<td>{{ summary.total_fees_eur | eur }}</td>
+<td class='{{ 'gain' if summary.taxable_gain >= 0 else 'loss' }}'><strong>{{ summary.taxable_gain | eur }}</strong></td>
+<td><strong>{{ summary.tax_due | eur }}</strong></td>
+</tr>
+{%- endfor %}
+</table>
+{%- if not is_es %}
+<p style='font-size: 11px; color: #555;'><strong>How a row adds up.</strong> Gains + Losses − Blocked + Integrated = the year's result, and the base is that result when it is positive. <em>Blocked</em> are losses of the year that the two-month rule (Art. 33.5.f LIRPF) does not let it compute; <em>Integrated</em> are losses blocked in earlier years that this year does compute, because the shares whose acquisition blocked them were definitively transmitted. Both columns are losses, so they carry a minus sign.</p>
+<p style='font-size: 11px; color: #555;'><strong>* Isolated estimate.</strong> The tax column applies the savings-base scale to these stock gains <em>alone</em>. Your actual liability depends on your <strong>total</strong> savings income for the year (dividends, interest, gains from other assets) and any losses carried forward from prior years (4-year limit, Art. 49 LIRPF). Use this figure as a guide, not as the final tax due.</p>
+<h3>How to read this report</h3>
+<p style='font-size: 12px;'>The table above is the result. The rest of the report is what supports it, from the general to the particular:</p>
+<ol style='font-size: 12px;'>
+<li><strong>What to Declare</strong> — each year's figures, step by step, down to the balance that enters the base.</li>
+{%- if closed_year_rows %}
+<li><strong>Years Already Filed</strong> — for each filed year, the balance that was declared next to the one recomputed here, and what the gap is made of.</li>
+{%- endif %}
+{%- if deferral_trail_rows %}
+<li><strong>Where Each Deferred Loss Came From and Went</strong> — every loss the two-month rule kept out of its own year, and the year that integrates it.</li>
+{%- endif %}
+{%- if transm_rows %}
+<li><strong>Capital Gains Detail</strong> — one row per lot sold, with a subtotal per year that matches that year's figures.</li>
+{%- endif %}
+<li><strong>Transaction ledger and calculation details</strong> — every vest, purchase and sale with its date, its price in the original currency and the exchange rate applied, and the FIFO match of each sale.</li>
+</ol>
+<p style='font-size: 11px; color: #555;'>Every transaction comes from the imported broker files; foreign-currency amounts are converted at the official ECB rate of the date of each transaction.</p>
+{%- else %}
+<p style='font-size: 11px; color: #555;'><strong>Cómo cuadra cada fila.</strong> Ganancias + Pérdidas − Bloqueadas + Integradas = resultado del ejercicio, y la base es ese resultado cuando es positivo. <em>Bloqueadas</em> son pérdidas del propio ejercicio que la regla de los 2 meses (art. 33.5.f LIRPF) no deja computar en él; <em>Integradas</em> son pérdidas bloqueadas en ejercicios anteriores que sí se computan en este, porque se transmitieron definitivamente las acciones cuya adquisición las bloqueó. Ambas columnas son pérdidas y por eso llevan signo negativo.</p>
+<p style='font-size: 11px; color: #555;'><strong>* Estimación aislada.</strong> La columna de impuesto aplica la escala del ahorro a estas ganancias bursátiles de forma <em>aislada</em>. Tu cuota real depende de tu base del ahorro <strong>total</strong> del ejercicio (dividendos, intereses, ganancias de otros activos) y de las pérdidas pendientes de compensar de años anteriores (límite de 4 años, Art. 49 LIRPF). Usa esta cifra como orientación, no como la cuota definitiva.</p>
+<h3>Cómo leer este informe</h3>
+<p style='font-size: 12px;'>La tabla de arriba es el resultado. El resto del informe es lo que lo justifica, de lo general a lo concreto:</p>
+<ol style='font-size: 12px;'>
+<li><strong>¿Qué declarar en Hacienda?</strong> — las cifras de cada ejercicio, paso a paso, hasta el saldo que se integra en la base.</li>
+{%- if closed_year_rows %}
+<li><strong>Ejercicios ya Presentados</strong> — para cada ejercicio presentado, el saldo que se declaró junto al que se recalcula aquí, y de qué se compone la diferencia.</li>
+{%- endif %}
+{%- if deferral_trail_rows %}
+<li><strong>Origen y Destino de las Pérdidas Diferidas</strong> — cada pérdida que la regla de los 2 meses dejó fuera de su ejercicio, y el ejercicio que la integra.</li>
+{%- endif %}
+{%- if transm_rows %}
+<li><strong>Detalle de Ganancias Patrimoniales</strong> — una fila por cada lote vendido, con un subtotal por ejercicio que coincide con las cifras de ese ejercicio.</li>
+{%- endif %}
+<li><strong>Libro de transacciones y detalles de cálculo</strong> — cada entrega, compra y venta con su fecha, su precio en la divisa original y el tipo de cambio aplicado, y el cruce FIFO de cada venta.</li>
+</ol>
+<p style='font-size: 11px; color: #555;'>Todas las operaciones proceden de los ficheros del bróker importados; los importes en divisa se convierten al tipo de cambio oficial del BCE de la fecha de cada operación.</p>
+{%- endif %}
 <h2>{{ 'Metodología' if is_es else 'Methodology' }}</h2>
 {%- if not is_es %}
 <p>This report calculates capital gains using the <strong>FIFO (First In First Out)</strong> method as required by Spanish tax law (Agencia Tributaria).</p>
@@ -136,7 +197,7 @@
 <p>Las cifras exactas a introducir en la Renta (Modelo 100), agrupadas por las tres categorías del IRPF. La <strong>base del ahorro integrada</strong> ya refleja la compensación entre categorías y el arrastre de pérdidas a 4 años que se simulan en las tablas de más abajo. Los números de casilla son orientativos — <strong>confírmalos en el modelo de tu ejercicio</strong>.</p>
 {%- endif %}
 {%- for y in hacienda_years %}
-<h3>{{ 'Ejercicio' if is_es else 'Tax Year' }} {{ y.year }}</h3>
+<h3>{{ 'Ejercicio' if is_es else 'Tax Year' }} {{ y.year }}{% if y.year == current_year %} — provisional{% endif %}</h3>
 <table>
 {%- if not is_es %}
 <tr><th>Concept</th><th>Amount (EUR)</th><th>Casilla (verify)</th></tr>
@@ -153,9 +214,21 @@
 {%- if y.blocked > 0 %}
 <tr><td>&nbsp;&nbsp;&nbsp;Add back: 2-month blocked losses (deferred, not deductible this year)</td><td>+{{ y.blocked | eur }}</td><td></td></tr>
 {%- endif %}
+{%- if y.released > 0 %}
+<tr><td>&nbsp;&nbsp;&nbsp;Less: losses deferred in earlier years that are integrated this year (Art. 33.5.f) — from {% for oy, amount in y.released_origins %}{{ oy }}{% if y.released_origins | length > 1 %} ({{ amount | eur }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</td><td>−{{ y.released | eur }}</td><td></td></tr>
+{%- endif %}
+{%- if y.rounding != 0 %}
+<tr><td>&nbsp;&nbsp;&nbsp;Rounding (each lot sold is rounded to the cent on its own)</td><td>{{ y.rounding | eur }}</td><td></td></tr>
+{%- endif %}
 <tr><td>&nbsp;&nbsp;&nbsp;<strong>Net saldo integrated into the base (deductible){{ ' — shares' if y.crypto_saldo is not none else '' }}</strong></td><td class='{{ 'gain' if y.saldo_neto >= 0 else 'loss' }}'><strong>{{ y.saldo_neto | eur }}</strong></td><td>saldo ≈ 0424/0425</td></tr>
 {%- if y.crypto_saldo is not none %}
 <tr><td><strong>a-bis) Crypto capital gains/losses (otros elementos patrimoniales)</strong></td><td class='{{ 'gain' if y.crypto_saldo >= 0 else 'loss' }}'><strong>{{ y.crypto_saldo | eur }}</strong></td><td>≈ 1624–1631</td></tr>
+{%- endif %}
+{%- if y.forfeited > 0 %}
+<tr><td colspan='3' style='font-size:11px; color:#555;'>Not subtracted: {{ y.forfeited | eur }} of deferred losses from {{ y.forfeited_origins | join(', ') }} that this year would have integrated. They were already deducted in a closed year, and their integration is renounced.</td></tr>
+{%- endif %}
+{%- if y.declared_saldo is not none %}
+<tr><td>&nbsp;&nbsp;&nbsp;Balance declared in the return as filed (the integrated base below starts from it)</td><td>{{ y.declared_saldo | eur }}</td><td></td></tr>
 {%- endif %}
 <tr><td><strong>b) Dividends + interest (RCM)</strong></td><td>{{ y.rcm | eur }}</td><td>≈ 0027–0031</td></tr>
 <tr><td><strong>Integrated savings base (after offsets/carryforward)</strong></td><td class='{{ 'gain' if y.base_ahorro >= 0 else 'loss' }}'><strong>{{ y.base_ahorro | eur }}</strong></td><td>≈ 0460</td></tr>
@@ -177,9 +250,21 @@
 {%- if y.blocked > 0 %}
 <tr><td>&nbsp;&nbsp;&nbsp;Se suma: pérdidas bloqueadas regla 2 meses (diferidas, no deducibles este año)</td><td>+{{ y.blocked | eur }}</td><td></td></tr>
 {%- endif %}
+{%- if y.released > 0 %}
+<tr><td>&nbsp;&nbsp;&nbsp;Se resta: pérdidas diferidas de ejercicios anteriores que se integran este año (art. 33.5.f) — origen {% for oy, amount in y.released_origins %}{{ oy }}{% if y.released_origins | length > 1 %} ({{ amount | eur }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</td><td>−{{ y.released | eur }}</td><td></td></tr>
+{%- endif %}
+{%- if y.rounding != 0 %}
+<tr><td>&nbsp;&nbsp;&nbsp;Redondeo (cada lote vendido se redondea al céntimo por separado)</td><td>{{ y.rounding | eur }}</td><td></td></tr>
+{%- endif %}
 <tr><td>&nbsp;&nbsp;&nbsp;<strong>Saldo neto a integrar en la base (deducible){{ ' — acciones' if y.crypto_saldo is not none else '' }}</strong></td><td class='{{ 'gain' if y.saldo_neto >= 0 else 'loss' }}'><strong>{{ y.saldo_neto | eur }}</strong></td><td>saldo ≈ 0424/0425</td></tr>
 {%- if y.crypto_saldo is not none %}
 <tr><td><strong>a-bis) Ganancias/pérdidas de cripto (otros elementos patrimoniales)</strong></td><td class='{{ 'gain' if y.crypto_saldo >= 0 else 'loss' }}'><strong>{{ y.crypto_saldo | eur }}</strong></td><td>≈ 1624–1631</td></tr>
+{%- endif %}
+{%- if y.forfeited > 0 %}
+<tr><td colspan='3' style='font-size:11px; color:#555;'>No se restan {{ y.forfeited | eur }} de pérdidas diferidas con origen en {{ y.forfeited_origins | join(', ') }} que este ejercicio habría integrado. Ya se dedujeron en un ejercicio cerrado, y se renuncia a integrarlas.</td></tr>
+{%- endif %}
+{%- if y.declared_saldo is not none %}
+<tr><td>&nbsp;&nbsp;&nbsp;Saldo declarado en la autoliquidación presentada (de él parte la base integrada de abajo)</td><td>{{ y.declared_saldo | eur }}</td><td></td></tr>
 {%- endif %}
 <tr><td><strong>b) Dividendos + intereses (RCM)</strong></td><td>{{ y.rcm | eur }}</td><td>≈ 0027–0031</td></tr>
 <tr><td><strong>Base del ahorro integrada (tras compensaciones/arrastre)</strong></td><td class='{{ 'gain' if y.base_ahorro >= 0 else 'loss' }}'><strong>{{ y.base_ahorro | eur }}</strong></td><td>≈ 0460</td></tr>
@@ -189,6 +274,30 @@
 {%- endif %}
 </table>
 {%- endfor %}
+{%- if closed_year_rows %}
+{# ---- Filed years: declared vs recomputed ---- #}
+<h2>{{ 'Ejercicios ya Presentados: Declarado frente a Recalculado' if is_es else 'Years Already Filed: Declared versus Recomputed' }}</h2>
+{%- if not is_es %}
+<p style='font-size: 11px; color: #555;'>A filed year is never rewritten here. Its <strong>declared</strong> balance is the one the savings-base tables use; the <strong>recomputed</strong> one is what this report obtains for the same year from the data it has today, and is the figure printed in the yearly summary. Where the two differ, the difference is split into the losses of that year that the two-month rule (Art. 33.5.f LIRPF) deferred and the return deducted, and everything else.</p>
+<table>
+<tr><th>Tax year</th><th>Declared balance</th><th>Recomputed balance</th><th>Difference</th><th>Of which: losses Art. 33.5.f deferred</th><th>Of which: other</th></tr>
+{%- else %}
+<p style='font-size: 11px; color: #555;'>Un ejercicio ya presentado no se reescribe aquí. Su saldo <strong>declarado</strong> es el que usan las tablas de la base del ahorro; el <strong>recalculado</strong> es el que este informe obtiene para ese mismo ejercicio con los datos de hoy, y es la cifra que figura en el resumen anual. Cuando no coinciden, la diferencia se separa en las pérdidas de ese ejercicio que la regla de los 2 meses (art. 33.5.f LIRPF) difería y la autoliquidación dedujo, y todo lo demás.</p>
+<table>
+<tr><th>Ejercicio</th><th>Saldo declarado</th><th>Saldo recalculado</th><th>Diferencia</th><th>De ella: pérdidas que el art. 33.5.f difería</th><th>De ella: resto</th></tr>
+{%- endif %}
+{%- for r in closed_year_rows %}
+<tr><td>{{ r.year }}</td><td>{{ r.declared | eur }}</td><td>{{ r.recomputed | eur }}</td><td><strong>{{ r.difference | eur }}</strong></td><td>{{ r.deferral_part | eur }}</td><td>{{ r.other | eur }}</td></tr>
+{%- endfor %}
+</table>
+{%- if closed_year_differs %}
+{%- if not is_es %}
+<p style='font-size: 11px; color: #555;'><strong>How to read the difference.</strong> A positive difference means the recomputed balance is higher than the declared one.{% if closed_year_forfeited > 0 %} The losses the return deducted although Art. 33.5.f deferred them are not deducted again: this run renounces integrating {{ closed_year_forfeited | eur }} of them later instead of amending the year they came from — see <em>Where Each Deferred Loss Came From and Went</em>.{% endif %}{% if closed_year_has_other %} The <em>other</em> column is not offset anywhere in this report.{% endif %}</p>
+{%- else %}
+<p style='font-size: 11px; color: #555;'><strong>Cómo leer la diferencia.</strong> Una diferencia positiva significa que el saldo recalculado es mayor que el declarado.{% if closed_year_forfeited > 0 %} Las pérdidas que la autoliquidación dedujo aunque el art. 33.5.f las difería no se deducen otra vez: esta ejecución renuncia a integrar después {{ closed_year_forfeited | eur }} de ellas en lugar de regularizar el ejercicio del que proceden — ver <em>Origen y Destino de las Pérdidas Diferidas</em>.{% endif %}{% if closed_year_has_other %} La columna <em>resto</em> no se compensa en ningún otro punto de este informe.{% endif %}</p>
+{%- endif %}
+{%- endif %}
+{%- endif %}
 {%- if securities is not none %}
 {# ---- Portfolio Summary by Security ---- #}
 <h2>{{ 'Resumen de Cartera por Valor' if is_es else 'Portfolio Summary by Security' }}</h2>
@@ -209,31 +318,31 @@
 <tr><td><strong>{{ 'Total (Cartera)' if is_es else 'Total (Portfolio)' }}</strong></td><td></td><td></td><td><strong>{{ portfolio_totals.gains | eur }}</strong></td><td><strong>{{ portfolio_totals.losses | eur }}</strong></td><td class='{{ 'gain' if portfolio_totals.net >= 0 else 'loss' }}'><strong>{{ portfolio_totals.net | eur }}</strong></td><td></td></tr>
 </table>
 {%- endif %}
-{# ---- Yearly Tax Summary ---- #}
-<h2>{{ 'Resumen Fiscal Anual (Modelo 100 - Base Imponible del Ahorro)' if is_es else 'Yearly Tax Summary (Modelo 100 - Savings Base)' }}</h2>
+{%- if deferral_trail_rows %}
+{# ---- Art. 33.5.f deferrals by year of origin: amount and outcome ---- #}
+{%- set trail_forfeited = deferral_trail_totals.forfeited > 0 %}
+<h2>{{ 'Origen y Destino de las Pérdidas Diferidas (Art. 33.5.f)' if is_es else 'Where Each Deferred Loss Came From and Went (Art. 33.5.f)' }}</h2>
+{%- if not is_es %}
+<p style='font-size: 11px; color: #555;'>One row per year in which the two-month rule kept a loss out of the base, and what became of it. A deferred loss is <strong>integrated</strong> in the year the shares whose acquisition blocked it are definitively transmitted — with no repurchase of homogeneous securities in the following two months; until then it stays <strong>pending</strong>. The columns to the right always add up to the amount deferred, so no loss is computed twice and none is left without an outcome.</p>
 <table>
-{%- if not is_es %}
-<tr><th>Year</th><th>Total Gains</th><th>Total Losses</th><th>Blocked Losses (2-month rule)</th><th>Deductible Losses</th><th>Fees Deducted</th><th>Net Taxable Savings Base</th><th>Estimated Tax (Isolated)*</th></tr>
+<tr><th>Year of origin</th><th>Deferred at that year end</th><th>Integrated</th><th>Year that integrates it</th>{% if trail_forfeited %}<th>Renounced</th><th>Year that would have integrated it</th>{% endif %}<th>Pending at {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
 {%- else %}
-<tr><th>Año</th><th>Ganancias Totales</th><th>Pérdidas Totales</th><th>Pérdidas Bloqueadas (Regla 2 meses)</th><th>Pérdidas Deducibles</th><th>Gastos Deducidos</th><th>Base Imponible del Ahorro</th><th>Impuesto Estimado (Aislado)*</th></tr>
+<p style='font-size: 11px; color: #555;'>Una fila por cada ejercicio en el que la regla de los 2 meses dejó una pérdida fuera de la base, y lo que ha sido de ella. Una pérdida diferida se <strong>integra</strong> en el ejercicio en que se transmiten definitivamente las acciones cuya adquisición la bloqueó — sin recompra de valores homogéneos en los dos meses siguientes; hasta entonces sigue <strong>pendiente</strong>. Las columnas de la derecha suman siempre el importe diferido, de modo que ninguna pérdida se computa dos veces ni se queda sin destino.</p>
+<table>
+<tr><th>Ejercicio de origen</th><th>Diferida al cierre de ese ejercicio</th><th>Integrada</th><th>Ejercicio que la integra</th>{% if trail_forfeited %}<th>Renunciada</th><th>Ejercicio que la habría integrado</th>{% endif %}<th>Pendiente a {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
 {%- endif %}
-{%- for summary in summaries %}
-<tr>
-<td>{{ summary.year }}</td>
-<td>{{ summary.total_gains | eur }}</td>
-<td>{{ summary.total_losses | eur }}</td>
-<td>{{ summary.blocked_losses | eur }}</td>
-<td>{{ summary.deductible_losses | eur }}</td>
-<td>{{ summary.total_fees_eur | eur }}</td>
-<td class='{{ 'gain' if summary.taxable_gain >= 0 else 'loss' }}'><strong>{{ summary.taxable_gain | eur }}</strong></td>
-<td><strong>{{ summary.tax_due | eur }}</strong></td>
-</tr>
+{%- for r in deferral_trail_rows %}
+<tr><td>{{ r.origin_year }}</td><td>{{ r.deferred | eur }}</td><td>{{ r.integrated | eur }}</td><td>{{ r.integrated_years | join(', ') or '—' }}</td>{% if trail_forfeited %}<td>{{ r.forfeited | eur }}</td><td>{% for fy, amount in r.forfeited_years %}{{ fy }}{% if r.forfeited_years | length > 1 %} ({{ amount | eur }}){% endif %}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</td>{% endif %}<td>{{ r.pending | eur }}</td></tr>
 {%- endfor %}
+<tr><td><strong>Total</strong></td><td><strong>{{ deferral_trail_totals.deferred | eur }}</strong></td><td><strong>{{ deferral_trail_totals.integrated | eur }}</strong></td><td></td>{% if trail_forfeited %}<td><strong>{{ deferral_trail_totals.forfeited | eur }}</strong></td><td></td>{% endif %}<td><strong>{{ deferral_trail_totals.pending | eur }}</strong></td></tr>
 </table>
+{%- if trail_forfeited %}
 {%- if not is_es %}
-<p style='font-size: 11px; color: #555;'><strong>* Isolated estimate.</strong> The tax column applies the savings-base scale to these stock gains <em>alone</em>. Your actual liability depends on your <strong>total</strong> savings income for the year (dividends, interest, gains from other assets) and any losses carried forward from prior years (4-year limit, Art. 49 LIRPF). Use this figure as a guide, not as the final tax due.</p>
+<p style='font-size: 11px; color: #555;'><strong>Renounced.</strong> A loss that was already deducted in a closed year. This run gives up integrating it later rather than amending that year, so it is not computed a second time. The last column is the year whose base it would have reduced, and whose block states that it is not subtracted.</p>
 {%- else %}
-<p style='font-size: 11px; color: #555;'><strong>* Estimación aislada.</strong> La columna de impuesto aplica la escala del ahorro a estas ganancias bursátiles de forma <em>aislada</em>. Tu cuota real depende de tu base del ahorro <strong>total</strong> del ejercicio (dividendos, intereses, ganancias de otros activos) y de las pérdidas pendientes de compensar de años anteriores (límite de 4 años, Art. 49 LIRPF). Usa esta cifra como orientación, no como la cuota definitiva.</p>
+<p style='font-size: 11px; color: #555;'><strong>Renunciada.</strong> Pérdida que ya se dedujo en un ejercicio cerrado. Esta ejecución renuncia a integrarla después en lugar de regularizar aquel ejercicio, de modo que no se computa una segunda vez. La última columna es el ejercicio cuya base habría reducido, y en cuyo bloque consta que no se resta.</p>
+{%- endif %}
+{%- endif %}
 {%- endif %}
 {%- if deferral_rows %}
 {# ---- Outstanding Art. 33.5.f deferrals ---- #}
@@ -408,10 +517,21 @@
 <table class='ledger'><tr><th>Valor</th><th>ISIN</th><th>Fecha adq.</th><th>Valor adq. (EUR)</th><th>Fecha transm.</th><th>Valor transm. (EUR)</th><th>Gastos (EUR)</th><th>G/P Neta (EUR)</th></tr>
 {%- endif %}
 {%- for r in transm_rows %}
-<tr><td>{{ r.symbol or '—' }}</td><td>{{ r.isin or '—' }}</td><td>{{ r.acq_date | ld(is_es) }}</td><td>{{ r.acq_value | eur }}</td><td>{{ r.transm_date | ld(is_es) }}</td><td>{{ r.transm_value | eur }}</td><td>{{ r.fee | eur }}</td><td class='{{ 'gain' if r.net >= 0 else 'loss' }}'><strong>{{ r.net | eur }}</strong></td></tr>
+<tr><td>{{ r.symbol or '—' }}</td><td>{{ r.isin or '—' }}</td><td>{{ r.acq_date | ld(is_es) }}</td><td>{{ r.acq_value | eur }}</td><td>{{ r.transm_date | ld(is_es) }}</td><td>{{ r.transm_value | eur }}</td><td>{{ r.fee | eur }}</td><td class='{{ 'gain' if r.net >= 0 else 'loss' }}'><strong>{{ r.net | eur }}{{ ' †' if r.deferred }}</strong></td></tr>
+{%- if loop.last or loop.nextitem.transm_date.year != r.transm_date.year %}
+{%- set t = transm_year_totals[r.transm_date.year] %}
+<tr style='background-color:#f2f2f2;'><td colspan='3'><strong>Subtotal {{ r.transm_date.year }}</strong></td><td><strong>{{ t.acq_value | eur }}</strong></td><td></td><td><strong>{{ t.transm_value | eur }}</strong></td><td><strong>{{ t.fee | eur }}</strong></td><td class='{{ 'gain' if t.net >= 0 else 'loss' }}'><strong>{{ t.net | eur }}</strong></td></tr>
+{%- endif %}
 {%- endfor %}
 <tr><td colspan='7'><strong>{{ 'G/P neta total' if is_es else 'Total net gain/loss' }}</strong></td><td class='{{ 'gain' if transm_total >= 0 else 'loss' }}'><strong>{{ transm_total | eur }}</strong></td></tr>
 </table>
+{%- if transm_has_deferred %}
+{%- if not is_es %}
+<p style='font-size: 11px; color: #555;'><strong>†</strong> Loss the two-month rule (Art. 33.5.f LIRPF) held back on the day of the sale: it does not reduce the base until the shares whose acquisition blocked it are definitively transmitted. When that happens within the same year, the loss is deductible in it after all{% if deferral_trail_rows %}; when it does not, the loss is carried to a later year and its outcome is in <em>Where Each Deferred Loss Came From and Went</em>{% endif %}. A year's subtotal here is therefore its <em>realized</em> result, which is not always the balance that enters the base.</p>
+{%- else %}
+<p style='font-size: 11px; color: #555;'><strong>†</strong> Pérdida a la que se aplicó la regla de los 2 meses (art. 33.5.f LIRPF) en la fecha de la venta: no reduce la base hasta que se transmiten definitivamente las acciones cuya adquisición la bloqueó. Si eso ocurre dentro del mismo ejercicio, la pérdida es deducible en él{% if deferral_trail_rows %}; si no, pasa a un ejercicio posterior y su destino figura en <em>Origen y Destino de las Pérdidas Diferidas</em>{% endif %}. Por eso el subtotal de un ejercicio en esta tabla es su resultado <em>realizado</em>, que no siempre coincide con el saldo que se integra en la base.</p>
+{%- endif %}
+{%- endif %}
 {%- if transm_total != transm_total_aggregate %}
 {%- if not is_es %}
 <p style='font-size: 11px; color: #555;'><strong>Why this total differs by a few cents.</strong> Every row above is rounded to cents on its own, including its prorated share of each sale's commission, so they add up to {{ transm_total | eur }}. The aggregate tables start from the unrounded amounts and round once at the end, giving {{ transm_total_aggregate | eur }}. It is rounding, not a discrepancy: the total here is kept as the sum of the rows printed above so the column adds up. <strong>Declare the per-year figures</strong> from the yearly summary, not either of these multi-year totals.</p>
