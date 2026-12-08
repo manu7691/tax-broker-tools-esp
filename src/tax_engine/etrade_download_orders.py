@@ -1,10 +1,19 @@
 import contextlib
 import os
 import time
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 from playwright.sync_api import sync_playwright
+
+from tax_engine.etrade_filters import (
+    ORDER_ROWS_SELECTOR,
+    choose_filter_option,
+    earliest_offered_year,
+    executed_timestamps,
+    set_filter_start_date,
+)
 
 SESSION_FILE = "input/etrade_session.json"
 TARGET_URL = "https://us.etrade.com/etx/sp/stockplan#/myAccount/orders"
@@ -152,29 +161,15 @@ def _get_execution_details(row, order_date: str, page) -> dict[str, str]:  # typ
 
         # --- EXTRACT EXECUTION DATE ---
         try:
-            executed_cells = (
-                order_history_div.locator('td[role="cell"]').filter(has_text="Order Executed").all()
-            )
+            exec_dates = executed_timestamps(order_history_div)
         except Exception as e:
-            print(f"  WARNING: Could not find Order Executed cells: {e}")
+            print(f"  WARNING: Could not read the order history: {e}")
             return details
 
-        if not executed_cells:
+        if not exec_dates:
             print(
                 f"  WARNING: No 'Order Executed' entries found for order dated {order_date}, using Order Date."
             )
-            return details
-
-        exec_dates = []
-        for cell in executed_cells:
-            try:
-                date_str = cell.locator("xpath=following-sibling::td[1]").inner_text().strip()
-                if date_str:
-                    exec_dates.append(date_str)
-            except Exception:
-                pass
-
-        if not exec_dates:
             return details
 
         unique_dates = list(set(exec_dates))
@@ -227,14 +222,14 @@ def download_orders() -> None:
 
         print("Setting filters...")
         # Select Custom Year
-        page.locator('[data-test-id="orders.year"]').get_by_label("Year").select_option("Custom")
+        year_filter = page.locator('[data-test-id="orders.year"]')
+        first_year = earliest_offered_year(year_filter)
+        print(f"E*TRADE offers history from {first_year}.")
+        choose_filter_option(year_filter, "Custom")
 
         # Set Start Date
         # We need to be careful with date pickers. The user suggested clicking/dblclicking/filling.
-        start_date_input = page.get_by_role("textbox", name="Start date (format: MM/DD/YY)")
-        start_date_input.click()
-        start_date_input.dblclick()  # Select all existing text
-        start_date_input.fill("01/01/19")
+        set_filter_start_date(page, date(first_year, 1, 1))
 
         # Click Apply
         page.locator('[data-test-id="Filter applybtn"]').click()
@@ -263,7 +258,7 @@ def download_orders() -> None:
         print("Scraping table data...")
 
         # Extract data
-        rows = page.locator("table[role='table'] tbody tr").all()
+        rows = page.locator(ORDER_ROWS_SELECTOR).all()
         print(f"Found {len(rows)} rows.")
 
         data = []

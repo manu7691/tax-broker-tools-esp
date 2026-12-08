@@ -2,11 +2,17 @@ import contextlib
 import os
 import re
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
+
+from tax_engine.etrade_filters import (
+    choose_filter_option,
+    earliest_offered_year,
+    set_filter_start_date,
+)
 
 SESSION_FILE = "input/etrade_session.json"
 TARGET_URL = "https://us.etrade.com/etx/sp/stockplan#/myAccount/stockPlanConfirmations"
@@ -46,18 +52,16 @@ def download_rsu_confirmations() -> None:
 
         print("Setting filters...")
         # Select Custom Year
-        page.get_by_label("Year").select_option("Custom")
+        year_filter = page.locator('[data-test-id="stockplanconf.year"]')
+        first_year = earliest_offered_year(year_filter)
+        print(f"E*TRADE offers history from {first_year}.")
+        choose_filter_option(year_filter, "Custom")
 
         # Set Start Date
-        start_date_input = page.get_by_role("textbox", name="Start date (format: MM/DD/YY)")
-        start_date_input.click()
-        start_date_input.dblclick()
-        start_date_input.fill("01/01/19")
+        set_filter_start_date(page, date(first_year, 1, 1))
 
         # Select Benefit Type = RS (Restricted Stock)
-        page.locator('[data-test-id="stockplanconf.benefittype"]').get_by_label(
-            "Benefit Type"
-        ).select_option("RS")
+        choose_filter_option(page.locator('[data-test-id="stockplanconf.benefittype"]'), "RS")
 
         # Click Apply
         page.locator('[data-test-id="Filter applybtn"]').click()
