@@ -224,6 +224,9 @@
 {%- if y.crypto_saldo is not none %}
 <tr><td><strong>a-bis) Crypto capital gains/losses (otros elementos patrimoniales)</strong></td><td class='{{ 'gain' if y.crypto_saldo >= 0 else 'loss' }}'><strong>{{ y.crypto_saldo | eur }}</strong></td><td>≈ 1624–1631</td></tr>
 {%- endif %}
+{%- if y.forfeited > 0 %}
+<tr><td colspan='3' style='font-size:11px; color:#555;'>Not subtracted: {{ y.forfeited | eur }} of deferred losses from {{ y.forfeited_origins | join(', ') }} that this year would have integrated. They were already deducted in a closed year, and their integration is renounced.</td></tr>
+{%- endif %}
 {%- if y.declared_saldo is not none %}
 <tr><td>&nbsp;&nbsp;&nbsp;Balance declared in the return as filed (the integrated base below starts from it)</td><td>{{ y.declared_saldo | eur }}</td><td></td></tr>
 {%- endif %}
@@ -256,6 +259,9 @@
 <tr><td>&nbsp;&nbsp;&nbsp;<strong>Saldo neto a integrar en la base (deducible){{ ' — acciones' if y.crypto_saldo is not none else '' }}</strong></td><td class='{{ 'gain' if y.saldo_neto >= 0 else 'loss' }}'><strong>{{ y.saldo_neto | eur }}</strong></td><td>saldo ≈ 0424/0425</td></tr>
 {%- if y.crypto_saldo is not none %}
 <tr><td><strong>a-bis) Ganancias/pérdidas de cripto (otros elementos patrimoniales)</strong></td><td class='{{ 'gain' if y.crypto_saldo >= 0 else 'loss' }}'><strong>{{ y.crypto_saldo | eur }}</strong></td><td>≈ 1624–1631</td></tr>
+{%- endif %}
+{%- if y.forfeited > 0 %}
+<tr><td colspan='3' style='font-size:11px; color:#555;'>No se restan {{ y.forfeited | eur }} de pérdidas diferidas con origen en {{ y.forfeited_origins | join(', ') }} que este ejercicio habría integrado. Ya se dedujeron en un ejercicio cerrado, y se renuncia a integrarlas.</td></tr>
 {%- endif %}
 {%- if y.declared_saldo is not none %}
 <tr><td>&nbsp;&nbsp;&nbsp;Saldo declarado en la autoliquidación presentada (de él parte la base integrada de abajo)</td><td>{{ y.declared_saldo | eur }}</td><td></td></tr>
@@ -319,22 +325,22 @@
 {%- if not is_es %}
 <p style='font-size: 11px; color: #555;'>One row per year in which the two-month rule kept a loss out of the base, and what became of it. A deferred loss is <strong>integrated</strong> in the year the shares whose acquisition blocked it are definitively transmitted — with no repurchase of homogeneous securities in the following two months; until then it stays <strong>pending</strong>. The columns to the right always add up to the amount deferred, so no loss is computed twice and none is left without an outcome.</p>
 <table>
-<tr><th>Year of origin</th><th>Deferred at that year end</th><th>Integrated</th><th>Year that integrates it</th>{% if trail_forfeited %}<th>Renounced</th>{% endif %}<th>Pending at {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
+<tr><th>Year of origin</th><th>Deferred at that year end</th><th>Integrated</th><th>Year that integrates it</th>{% if trail_forfeited %}<th>Renounced</th><th>Year that would have integrated it</th>{% endif %}<th>Pending at {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
 {%- else %}
 <p style='font-size: 11px; color: #555;'>Una fila por cada ejercicio en el que la regla de los 2 meses dejó una pérdida fuera de la base, y lo que ha sido de ella. Una pérdida diferida se <strong>integra</strong> en el ejercicio en que se transmiten definitivamente las acciones cuya adquisición la bloqueó — sin recompra de valores homogéneos en los dos meses siguientes; hasta entonces sigue <strong>pendiente</strong>. Las columnas de la derecha suman siempre el importe diferido, de modo que ninguna pérdida se computa dos veces ni se queda sin destino.</p>
 <table>
-<tr><th>Ejercicio de origen</th><th>Diferida al cierre de ese ejercicio</th><th>Integrada</th><th>Ejercicio que la integra</th>{% if trail_forfeited %}<th>Renunciada</th>{% endif %}<th>Pendiente a {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
+<tr><th>Ejercicio de origen</th><th>Diferida al cierre de ese ejercicio</th><th>Integrada</th><th>Ejercicio que la integra</th>{% if trail_forfeited %}<th>Renunciada</th><th>Ejercicio que la habría integrado</th>{% endif %}<th>Pendiente a {{ deferral_trail_cutoff | ld(is_es) }}</th></tr>
 {%- endif %}
 {%- for r in deferral_trail_rows %}
-<tr><td>{{ r.origin_year }}</td><td>{{ r.deferred | eur }}</td><td>{{ r.integrated | eur }}</td><td>{{ r.integrated_years | join(', ') or '—' }}</td>{% if trail_forfeited %}<td>{{ r.forfeited | eur }}</td>{% endif %}<td>{{ r.pending | eur }}</td></tr>
+<tr><td>{{ r.origin_year }}</td><td>{{ r.deferred | eur }}</td><td>{{ r.integrated | eur }}</td><td>{{ r.integrated_years | join(', ') or '—' }}</td>{% if trail_forfeited %}<td>{{ r.forfeited | eur }}</td><td>{% for fy, amount in r.forfeited_years %}{{ fy }}{% if r.forfeited_years | length > 1 %} ({{ amount | eur }}){% endif %}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</td>{% endif %}<td>{{ r.pending | eur }}</td></tr>
 {%- endfor %}
-<tr><td><strong>Total</strong></td><td><strong>{{ deferral_trail_totals.deferred | eur }}</strong></td><td><strong>{{ deferral_trail_totals.integrated | eur }}</strong></td><td></td>{% if trail_forfeited %}<td><strong>{{ deferral_trail_totals.forfeited | eur }}</strong></td>{% endif %}<td><strong>{{ deferral_trail_totals.pending | eur }}</strong></td></tr>
+<tr><td><strong>Total</strong></td><td><strong>{{ deferral_trail_totals.deferred | eur }}</strong></td><td><strong>{{ deferral_trail_totals.integrated | eur }}</strong></td><td></td>{% if trail_forfeited %}<td><strong>{{ deferral_trail_totals.forfeited | eur }}</strong></td><td></td>{% endif %}<td><strong>{{ deferral_trail_totals.pending | eur }}</strong></td></tr>
 </table>
 {%- if trail_forfeited %}
 {%- if not is_es %}
-<p style='font-size: 11px; color: #555;'><strong>Renounced.</strong> A loss that was already deducted in a closed year. This run gives up integrating it later rather than amending that year, so it is not computed a second time.</p>
+<p style='font-size: 11px; color: #555;'><strong>Renounced.</strong> A loss that was already deducted in a closed year. This run gives up integrating it later rather than amending that year, so it is not computed a second time. The last column is the year whose base it would have reduced, and whose block states that it is not subtracted.</p>
 {%- else %}
-<p style='font-size: 11px; color: #555;'><strong>Renunciada.</strong> Pérdida que ya se dedujo en un ejercicio cerrado. Esta ejecución renuncia a integrarla después en lugar de regularizar aquel ejercicio, de modo que no se computa una segunda vez.</p>
+<p style='font-size: 11px; color: #555;'><strong>Renunciada.</strong> Pérdida que ya se dedujo en un ejercicio cerrado. Esta ejecución renuncia a integrarla después en lugar de regularizar aquel ejercicio, de modo que no se computa una segunda vez. La última columna es el ejercicio cuya base habría reducido, y en cuyo bloque consta que no se resta.</p>
 {%- endif %}
 {%- endif %}
 {%- endif %}

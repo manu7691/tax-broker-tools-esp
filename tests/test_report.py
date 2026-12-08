@@ -1567,3 +1567,65 @@ class TestFiledYearsAreSetAgainstTheRecalculation:
         html = ReportRenderer(engine).generate_html_content(lang="es", max_year=2025)
 
         assert "Saldo declarado en la autoliquidación presentada" not in html
+
+
+class TestARenunciaShowsTheYearThatBoreIt:
+    """A renounced loss has to be visible in the year whose base it did not reduce.
+
+    "Renounced" on its own is a claim. The year that would have integrated the
+    loss, printed with the amount it gave up, is what lets a reviewer check that
+    the loss deducted early was not deducted again.
+    """
+
+    def test_the_trail_names_the_year_that_would_have_integrated_it(self):
+        (row,) = ReportRenderer(_filed_year_engine())._deferral_trail_context(max_year=2025)[
+            "deferral_trail_rows"
+        ]
+
+        assert row["forfeited_years"] == [(2024, Decimal("5000"))]
+
+    def test_the_trail_prints_that_year(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        section = _section(html, "<h2>Origen y Destino de las Pérdidas Diferidas")
+
+        assert "Ejercicio que la habría integrado" in section
+        assert "2024" in section
+
+    def test_the_year_that_bore_it_says_so_in_its_block(self):
+        years = _declare_years_with_closed(_filed_year_engine())
+
+        assert years[2024]["forfeited"] == Decimal("5000")
+        assert years[2024]["forfeited_origins"] == [2023]
+        assert years[2023]["forfeited"] == Decimal("0")
+
+    def test_the_block_prints_it_as_not_subtracted(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="es", max_year=2025)
+        block = html[html.index("Ejercicio 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "No se restan" in block
+        assert "5.000,00\xa0€" in block
+        assert "2023" in block
+
+    def test_english_prints_it_too(self):
+        html = ReportRenderer(_filed_year_engine()).generate_html_content(lang="en", max_year=2025)
+        block = html[html.index("Tax Year 2024") :]
+        block = block[: block.index("</table>")]
+
+        assert "Not subtracted" in block
+
+    def test_no_such_line_without_a_renuncia(self):
+        html = ReportRenderer(_released_deferral_engine()).generate_html_content(
+            lang="es", max_year=2025
+        )
+
+        assert "No se restan" not in html
+        assert "Ejercicio que la habría integrado" not in html
+
+
+def _declare_years_with_closed(engine, max_year=2025):
+    renderer = ReportRenderer(engine)
+    rows = renderer._transmisiones_context(max_year=max_year)["transm_rows"]
+    loss_ctx = renderer._loss_context(None, None, max_year=max_year)
+    years = renderer._hacienda_summary_context(rows, loss_ctx, None, None, max_year=max_year)
+    return {y["year"]: y for y in years["hacienda_years"]}

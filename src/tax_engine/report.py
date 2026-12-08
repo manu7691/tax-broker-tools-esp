@@ -579,6 +579,15 @@ class ReportRenderer:
             )
             if not (row_deferred or row_integrated or row_pending):
                 continue
+            forfeited_years = (
+                sorted(
+                    (year, _cents(by_origin[origin]))
+                    for year, by_origin in self.engine.forfeited_by_year.items()
+                    if origin in by_origin and (max_year is None or year <= max_year)
+                )
+                if row_forfeited
+                else []
+            )
             rows.append(
                 {
                     "origin_year": origin,
@@ -586,6 +595,7 @@ class ReportRenderer:
                     "integrated": row_integrated,
                     "integrated_years": sorted(integrated_years.get(origin, [])),
                     "forfeited": row_forfeited,
+                    "forfeited_years": forfeited_years,
                     "pending": row_pending,
                 }
             )
@@ -987,6 +997,9 @@ class ReportRenderer:
                 else []
             )
             saldo_neto = summary.net_gain_loss if summary else Decimal("0")
+            # Deferrals this year would have integrated but renounces: not part of
+            # the sum, shown so the year that bore the renuncia can be checked.
+            forfeited_here = self.engine.forfeited_by_year.get(y, {})
             # The lines above are each rounded to cents — the two values lot by
             # lot — while the saldo is rounded once. What is left over is named on
             # its own line, so the block adds up as printed.
@@ -1011,6 +1024,8 @@ class ReportRenderer:
                     "rounding": rounding,
                     "saldo_neto": saldo_neto,
                     "declared_saldo": declared_by_year.get(y),
+                    "forfeited": sum(forfeited_here.values(), Decimal("0")),
+                    "forfeited_origins": sorted(forfeited_here),
                     # Crypto net G/L for the year (distinct casilla — "otros
                     # elementos patrimoniales"); None when no crypto is supplied.
                     "crypto_saldo": cs.net_gain_loss if cs else None,
