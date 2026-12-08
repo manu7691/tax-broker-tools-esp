@@ -1090,3 +1090,57 @@ class TestRolloversAreDated:
         for lot in engine.lot_ledger:
             for claim in lot.deferred_claims:
                 assert claim.rollovers == []
+
+
+class TestRolledDeferralSharesALotWithALaterLoss:
+    """A lot can carry a rolled-over deferral AND block a later loss of its own.
+
+    The real case: the whole position is sold, an RSU vests inside the following
+    two months (so the exit was not definitive and part of the old deferral rolls
+    onto the vested lot), and the sell-to-cover of that same vest closes at a
+    small loss, which the surviving vested shares block in turn.
+
+    Those are two independent facts about the same shares. Transmitting the lot
+    must settle both: the shares sold release the rolled deferral they carry,
+    and the loss they blocked is freed when they go too. Neither may use up the
+    other's disposals — otherwise a fully sold lot keeps a deferral for ever.
+    """
+
+    EVENTS = [
+        ev(date(2021, 1, 10), EventType.BUY, "100", "100"),
+        ev(date(2022, 5, 10), EventType.SELL, "100", "50"),  # loss -5000
+        ev(date(2022, 5, 20), EventType.BUY, "100", "50"),  # blocks it
+        ev(date(2023, 6, 10), EventType.SELL, "100", "50"),  # full exit...
+        # ...undone for 40 shares by a vest inside the window (ends 10 August):
+        # -3000 is integrated on 10 June and -2000 rolls onto the vested lot.
+        ev(date(2023, 8, 5), EventType.VEST, "40", "50"),
+        # Sell-to-cover at a loss (-150); the 25 shares left block it.
+        ev(date(2023, 8, 7), EventType.SELL, "15", "40"),
+    ]
+
+    def _engine(self, *extra: StockEvent) -> TaxEngine:
+        engine = TaxEngine(release_policy="definitive")
+        engine.process_all([*self.EVENTS, *extra])
+        return engine
+
+    def test_selling_the_whole_lot_cleanly_leaves_nothing_deferred(self):
+        engine = self._engine(ev(date(2023, 8, 8), EventType.SELL, "25", "50"))
+
+        assert engine.state.total_shares == Decimal("0")
+        assert all(lot.deferred_wash_sale_loss == Decimal("0") for lot in engine.lot_ledger), (
+            "a fully sold lot must not keep any deferral"
+        )
+        summary = engine.get_yearly_summary(2023)
+        assert summary.unlocked_historical_losses == Decimal("-5000.0000")
+        assert summary.blocked_losses == Decimal("0")
+
+    def test_the_cover_sale_itself_releases_the_rolled_shares_it_transmits(self):
+        """15 of the 40 vested shares go, definitively: 15/40 of -2000 is freed."""
+        engine = self._engine()
+
+        summary = engine.get_yearly_summary(2023)
+        assert summary.unlocked_historical_losses == Decimal("-3750.0000")  # -3000 - 750
+        assert summary.blocked_losses == Decimal("-150.0000")  # the cover loss, still held
+        assert sum(
+            (lot.deferred_wash_sale_loss for lot in engine.lot_ledger), Decimal("0")
+        ) == Decimal("-1400.0000")  # -1250 rolled + -150 cover

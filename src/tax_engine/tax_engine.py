@@ -533,14 +533,25 @@ class TaxEngine:
             if not lot.deferred_claims:
                 continue
 
-            index = 0
-            used_from_current = Decimal("0")
+            # A lot can hold two independent kinds of deferral: losses it blocked
+            # itself (parked on the shares still held at the loss sale) and losses
+            # rolled onto it because it replaced shares sold non-definitively
+            # (parked on the whole lot from its acquisition). The same share can
+            # carry one of each, so each kind walks the disposals with its own
+            # cursor — a single shared one lets a cover-sale loss use up the
+            # disposals the rolled deferral needs, stranding it on a sold lot.
+            cursors: dict[bool, tuple[int, Decimal]] = {
+                False: (0, Decimal("0")),
+                True: (0, Decimal("0")),
+            }
 
-            # Claims were appended in sale order, so their anchors ascend.
+            # Within each kind, claims were appended in sale order, so their
+            # anchors ascend.
             for claim in list(lot.deferred_claims):
                 if id(claim) in seen:
                     continue
                 seen.add(id(claim))
+                index, used_from_current = cursors[claim.is_rollover]
                 # Disposals up to the anchor never acted as replacement shares
                 # (``shares_held_at`` already netted them out), so they release
                 # nothing — and, anchors ascending, never will for later claims.
@@ -605,6 +616,8 @@ class TaxEngine:
                     if used_from_current >= disposed:
                         index += 1
                         used_from_current = Decimal("0")
+
+                cursors[claim.is_rollover] = (index, used_from_current)
 
     def _apply_wash_sale_to_summaries(self) -> None:
         """Phase 3 — derive the yearly figures by reading the lots, lot by lot.
