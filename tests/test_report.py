@@ -3,7 +3,9 @@ Tests for the HTML/PDF report renderer (``tax_engine.report``):
 
 - Spanish localization of the transaction-ledger "Tipo" column notes.
 - The report covers complete tax years only — the in-progress current year is
-  excluded from the rendered tables while the FIFO engine still processes it.
+  excluded from the rendered tables while the FIFO engine still processes it —
+  unless a cutoff is passed (``--include-current-year`` / ``--max-year``), and
+  the coverage note then says which window the tables show.
 """
 
 from datetime import date
@@ -92,6 +94,15 @@ class TestCompleteYearsOnly:
         # Calculation is unaffected — only the report view is bounded.
         assert any(s.year == current for s in engine.get_all_yearly_summaries())
 
+    def test_default_coverage_note_says_complete_years_only(self):
+        events, prior, current = _events_spanning_in_progress_year()
+        engine = TaxEngine()
+        engine.process_all(events)
+        html = ReportRenderer(engine).generate_html_content(lang="es")
+
+        assert f"ejercicios <strong>completos</strong> (hasta {prior})" in html
+        assert f"El año en curso ({current}) se excluye" in html
+
     def test_spanish_ledger_localizes_notes(self):
         events, _prior, _current = _events_spanning_in_progress_year()
         engine = TaxEngine()
@@ -100,6 +111,65 @@ class TestCompleteYearsOnly:
 
         assert "Acciones Restringidas" in html
         assert "Restricted Stock" not in html
+
+
+def _rendered_through(max_year: int, lang: str = "es") -> str:
+    events, _prior, _current = _events_spanning_in_progress_year()
+    engine = TaxEngine()
+    engine.process_all(events)
+    return ReportRenderer(engine).generate_html_content(lang=lang, max_year=max_year)
+
+
+class TestReportCutoff:
+    """``--include-current-year`` / ``--max-year`` move the report's window.
+
+    The coverage note at the top of the PDF goes to Hacienda: it must describe
+    the window the tables actually show, never claim a year is excluded when it
+    is printed below, nor call a past year "in progress".
+    """
+
+    def test_current_year_is_shown_and_flagged_provisional(self):
+        current = date.today().year
+        html = _rendered_through(current)
+
+        assert f"01/03/{current}" in html
+        assert "provisionales" in html
+        assert "se excluye de todas las tablas por no haber finalizado" not in html
+        assert f"({current + 1})" not in html
+
+    def test_current_year_note_in_english(self):
+        current = date.today().year
+        html = _rendered_through(current, lang="en")
+
+        assert "<strong>provisional</strong>" in html
+        assert "complete</strong> tax years only" not in html
+
+    def test_an_earlier_cutoff_hides_later_years_without_calling_them_in_progress(self):
+        current = date.today().year
+        cutoff = current - 2
+        html = _rendered_through(cutoff)
+
+        assert f"01/06/{current - 1}" not in html
+        assert f"01/03/{current}" not in html
+        assert "<code>--max-year</code>" in html
+        assert "año en curso" not in html
+
+    def test_console_headers_name_the_window(self, capsys):
+        events, prior, current = _events_spanning_in_progress_year()
+        engine = TaxEngine()
+        engine.process_all(events)
+        renderer = ReportRenderer(engine)
+
+        renderer.print_tax_summary()
+        assert f"{current} in progress, excluded" in capsys.readouterr().out
+
+        renderer.print_tax_summary(max_year=current)
+        out = capsys.readouterr().out
+        assert "provisional" in out
+        assert f"{current}  " in out or f"\n{current} " in out
+
+        renderer.print_ledger(max_year=prior - 1)
+        assert "cutoff set with --max-year" in capsys.readouterr().out
 
 
 class TestCryptoInFlagshipReport:

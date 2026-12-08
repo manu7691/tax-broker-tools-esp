@@ -1091,22 +1091,23 @@ class TaxEngine:
         ledger.rcm_pending_end = sorted((oy, rem, oy + 4) for oy, rem in rcm_pool if rem > 0)
         return ledger
 
-    def print_ledger(self) -> None:
+    def print_ledger(self, max_year: int | None = None) -> None:
         """Print the full transaction ledger in a readable format."""
         from .report import ReportRenderer
 
-        ReportRenderer(self).print_ledger()
+        ReportRenderer(self).print_ledger(max_year=max_year)
 
     def print_tax_summary(
         self,
         opening_losses: dict[int, Decimal] | None = None,
         savings_income: dict[int, SavingsIncomeYear] | None = None,
+        max_year: int | None = None,
     ) -> None:
         """Print the yearly tax summary."""
         from .report import ReportRenderer
 
         ReportRenderer(self).print_tax_summary(
-            opening_losses=opening_losses, savings_income=savings_income
+            opening_losses=opening_losses, savings_income=savings_income, max_year=max_year
         )
 
     def generate_html_content(
@@ -1117,6 +1118,7 @@ class TaxEngine:
         opening_losses: dict[int, Decimal] | None = None,
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
+        max_year: int | None = None,
     ) -> str:
         """Generate HTML content for the tax report (supports 'en' and 'es')."""
         from .report import ReportRenderer
@@ -1128,6 +1130,7 @@ class TaxEngine:
             opening_losses=opening_losses,
             savings_income=savings_income,
             securities=securities,
+            max_year=max_year,
         )
 
     def generate_pdf_report(
@@ -1140,6 +1143,7 @@ class TaxEngine:
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
         crypto_summaries: "dict[int, YearlyTaxSummary] | None" = None,
+        max_year: int | None = None,
     ) -> None:
         """Generate a PDF tax report (supports lang='en' or lang='es')."""
         from .report import ReportRenderer
@@ -1153,4 +1157,5 @@ class TaxEngine:
             savings_income=savings_income,
             securities=securities,
             crypto_summaries=crypto_summaries,
+            max_year=max_year,
         )

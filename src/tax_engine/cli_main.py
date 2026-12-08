@@ -10,6 +10,7 @@ Main entry point for the application.
 import argparse
 import contextlib
 import json
+from collections import defaultdict
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -706,25 +707,52 @@ def auto_detect_sell_to_cover(events: list[StockEvent], today: date | None = Non
     vests = [e for e in events if e.event_type == EventType.VEST]
     sells = [e for e in events if e.event_type == EventType.SELL and "Sell Order" in e.notes]
 
-    for sell in sells:
-        is_sell_to_cover = False
+    matched_sells: set[int] = set()
+    matched_vests: set[int] = set()
 
-        # Check against RSU vests
-        for vest in vests:
+    # Pass 1: 1-to-1 exact quantity matches
+    for si, sell in enumerate(sells):
+        for vi, vest in enumerate(vests):
+            if vi in matched_vests:
+                continue
             days_diff = abs((sell.event_date - vest.event_date).days)
-            # The cover sale settles a few days after the vest: T+2 plus a weekend
-            # reaches four calendar days, and a vest dated on a Saturday pushes it
-            # further still. The quantity has to equal the withheld shares from the
-            # RSU confirmation exactly, which is what keeps the wider window safe.
             if (
                 days_diff <= _COVER_SALE_MATCH_DAYS
                 and sell.shares == vest.shares_sold_to_cover
                 and vest.shares_sold_to_cover > 0
             ):
-                is_sell_to_cover = True
+                matched_sells.add(si)
+                matched_vests.add(vi)
                 break
 
-        if is_sell_to_cover:
+    # Pass 2: a cover sale E*TRADE split into several fills on the same day
+    # (e.g. 35 shares executed as 18 + 16 + 1). The day's unmatched fills are
+    # accepted only if together they equal, exactly, the withheld shares of the
+    # still-unmatched vests in the window — so a manual sale on that day breaks
+    # the sum and nothing is reclassified.
+    unmatched_sells_by_date: defaultdict[date, list[tuple[int, StockEvent]]] = defaultdict(list)
+    for si, sell in enumerate(sells):
+        if si not in matched_sells:
+            unmatched_sells_by_date[sell.event_date].append((si, sell))
+
+    for s_date, date_sells in unmatched_sells_by_date.items():
+        tot_shares = sum(s.shares for _, s in date_sells)
+        cand_vests = [
+            (vi, v)
+            for vi, v in enumerate(vests)
+            if vi not in matched_vests
+            and abs((s_date - v.event_date).days) <= _COVER_SALE_MATCH_DAYS
+            and v.shares_sold_to_cover > 0
+        ]
+        tot_vest_cover = sum(v.shares_sold_to_cover for _, v in cand_vests)
+        if tot_shares == tot_vest_cover and tot_shares > 0:
+            for si, _ in date_sells:
+                matched_sells.add(si)
+            for vi, _ in cand_vests:
+                matched_vests.add(vi)
+
+    for si, sell in enumerate(sells):
+        if si in matched_sells:
             sell.notes = sell.notes.replace("Sell Order", "Sell-to-Cover (Auto-detected)")
         elif not _is_settled(sell, today):
             # Executed but not yet settled — the RSU confirmation PDF that would
@@ -784,6 +812,18 @@ def build_portfolio_or_engine(
     engine = TaxEngine(release_policy=release_policy)
     engine.process_all(events)
     return engine, None, events
+
+
+def resolve_report_max_year(
+    *, max_year: int | None, include_current_year: bool, today: date | None = None
+) -> int | None:
+    """Last tax year the reports show. ``None`` keeps the renderer's default:
+    the last complete year."""
+    if max_year is not None:
+        return max_year
+    if include_current_year:
+        return (today or date.today()).year
+    return None
 
 
 def main() -> None:
@@ -867,9 +907,28 @@ def main() -> None:
         "savings base. Auto-enabled when input/securities.json is present. Without "
         "it, only the primary security (input/ticker.json) is processed, as before.",
     )
+    year_window = parser.add_mutually_exclusive_group()
+    year_window.add_argument(
+        "--include-current-year",
+        action="store_true",
+        help="Also show the in-progress tax year in the console and PDF reports. "
+        "Its figures are provisional and the report says so. By default only "
+        "complete tax years are shown.",
+    )
+    year_window.add_argument(
+        "--max-year",
+        type=int,
+        default=None,
+        help="Last tax year shown in the console and PDF reports (default: the "
+        "last complete year). The FIFO calculation still processes every "
+        "transaction; only the report view is bounded.",
+    )
     args = parser.parse_args()
     input_dir: Path = args.input_dir
     output_dir: Path = args.output_dir
+    report_max_year = resolve_report_max_year(
+        max_year=args.max_year, include_current_year=args.include_current_year
+    )
     prior_losses_path: Path = args.prior_losses or (input_dir / "prior_losses.json")
     opening_losses = load_prior_losses(prior_losses_path)
     savings_income_path: Path = args.savings_income or (input_dir / "savings_income.json")
@@ -991,8 +1050,10 @@ def main() -> None:
         print()
 
     # Print results
-    engine.print_ledger()
-    engine.print_tax_summary(opening_losses=opening_losses, savings_income=savings_income)
+    engine.print_ledger(max_year=report_max_year)
+    engine.print_tax_summary(
+        opening_losses=opening_losses, savings_income=savings_income, max_year=report_max_year
+    )
 
     # ESPP Analysis: 3-year holding period detection
     espp_discounts = calculate_espp_discounts(input_dir)
@@ -1086,6 +1147,7 @@ def main() -> None:
         opening_losses=opening_losses,
         savings_income=savings_income,
         securities=report_securities,
+        max_year=report_max_year,
     )
     print(f"Generating Spanish PDF report (for Hacienda) at: {pdf_path_es}...")
     engine.generate_pdf_report(
@@ -1096,6 +1158,7 @@ def main() -> None:
         opening_losses=opening_losses,
         savings_income=savings_income,
         securities=report_securities,
+        max_year=report_max_year,
     )
     print("PDF generation complete.")
 
