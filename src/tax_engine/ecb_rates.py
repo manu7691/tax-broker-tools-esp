@@ -217,8 +217,11 @@ class ECBRateFetcher:
         available_dates = sorted([d for d in rates if d <= target_date], reverse=True)
         if available_dates:
             closest_date = available_dates[0]
-            # Cache this lookup for the target date too
-            cls._rate_cache[(cur, target_date)] = rates[closest_date]
+            # Cache this lookup for the target date too — but only once the date
+            # is over. Until then the ECB may still publish its rate, and a
+            # fallback frozen on disk would price the real transaction later.
+            if target_date < date.today():
+                cls._rate_cache[(cur, target_date)] = rates[closest_date]
             cls._save_disk_cache()
             return rates[closest_date]
 
@@ -266,7 +269,9 @@ class ECBRateFetcher:
                 for d in reversed(sorted_available):
                     if d <= target_date:
                         result[target_date] = rates[d]
-                        cls._rate_cache[(cur, target_date)] = rates[d]
+                        # Provisional until the date is over (see get_rate).
+                        if target_date < date.today():
+                            cls._rate_cache[(cur, target_date)] = rates[d]
                         break
                 else:
                     raise ValueError(f"No ECB rate available for or before {target_date}")

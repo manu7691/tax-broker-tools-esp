@@ -207,14 +207,25 @@ class ReportRenderer:
         the FIFO engine still processes those transactions."""
         return date.today().year - 1
 
-    def print_ledger(self) -> None:
+    @staticmethod
+    def _coverage_line(max_year: int) -> str:
+        """Console caption naming which tax years the tables cover, and why."""
+        current = date.today().year
+        if max_year >= current:
+            return f"(tax years through {max_year}; {current} is still in progress — provisional)"
+        if max_year == current - 1:
+            return (
+                f"(complete tax years only — through {max_year}; {current} in progress, excluded)"
+            )
+        return f"(tax years through {max_year} — cutoff set with --max-year)"
+
+    def print_ledger(self, max_year: int | None = None) -> None:
         """Print the full transaction ledger in a readable format."""
-        max_year = self._max_complete_year()
+        if max_year is None:
+            max_year = self._max_complete_year()
         print("\n" + "=" * 120)
         print("TRANSACTION LEDGER (Spanish FIFO)")
-        print(
-            f"(complete tax years only — through {max_year}; {max_year + 1} in progress, excluded)"
-        )
+        print(self._coverage_line(max_year))
         print("=" * 120)
         print(
             f"{'Date':<12} {'Type':<6} {'Shares':>10} {'Price USD':>12} "
@@ -260,15 +271,15 @@ class ReportRenderer:
         self,
         opening_losses: dict[int, Decimal] | None = None,
         savings_income: dict[int, SavingsIncomeYear] | None = None,
+        max_year: int | None = None,
     ) -> None:
         """Print the yearly tax summary."""
-        max_year = self._max_complete_year()
+        if max_year is None:
+            max_year = self._max_complete_year()
         summaries = [s for s in self.engine.get_all_yearly_summaries() if s.year <= max_year]
         print("\n" + "=" * 95)
         print("YEARLY TAX SUMMARY (Spain)")
-        print(
-            f"(complete tax years only — through {max_year}; {max_year + 1} in progress, excluded)"
-        )
+        print(self._coverage_line(max_year))
         print("=" * 95)
         print(
             f"{'Year':<8} {'Total Gains':>15} {'Total Losses':>15} {'Blocked Loss':>15} "
@@ -904,6 +915,7 @@ class ReportRenderer:
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
         crypto_summaries: dict[int, YearlyTaxSummary] | None = None,
+        max_year: int | None = None,
     ) -> str:
         """Generate HTML content for the tax report (supports 'en' and 'es').
 
@@ -915,11 +927,8 @@ class ReportRenderer:
         is_es = lang.lower() == "es"
         engine = self.engine
 
-        # The report only covers complete tax years: the in-progress current year
-        # is excluded everywhere (it isn't declarable yet). The FIFO engine still
-        # processes those transactions — only the report view is bounded — so a
-        # current-year sale correctly consumes prior-year lots in the calculation.
-        max_year = date.today().year - 1
+        if max_year is None:
+            max_year = self._max_complete_year()
 
         def _in_window(events: "list[Any]") -> "list[Any]":
             return [pe for pe in events if pe.event.event_date.year <= max_year]
@@ -934,6 +943,7 @@ class ReportRenderer:
             "is_es": is_es,
             "today_str": (date.today().strftime("%d/%m/%Y") if is_es else date.today().isoformat()),
             "max_year": max_year,
+            "current_year": date.today().year,
             "brokers": brokers,
             "brokers_joined": ", ".join(brokers),
             "multi_broker": multi_broker,
@@ -1015,6 +1025,7 @@ class ReportRenderer:
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
         crypto_summaries: dict[int, YearlyTaxSummary] | None = None,
+        max_year: int | None = None,
     ) -> None:
         """Generate a PDF tax report using Playwright (supports lang='en' or lang='es')."""
         try:
@@ -1032,6 +1043,7 @@ class ReportRenderer:
             savings_income=savings_income,
             securities=securities,
             crypto_summaries=crypto_summaries,
+            max_year=max_year,
         )
 
         try:

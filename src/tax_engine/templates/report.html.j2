@@ -75,9 +75,21 @@
 <p>{{ 'Generado el' if is_es else 'Generated on' }}: {{ today_str }}</p>
 <p style='font-size: 11px; color: #555; background-color: #f4f4f4; padding: 8px; border-left: 4px solid #999;'>
 {%- if is_es %}
+{%- if max_year >= current_year %}
+<strong>Cobertura:</strong> este informe incluye los ejercicios hasta {{ max_year }}, <strong>incluido el año en curso ({{ current_year }})</strong>. Las cifras de {{ current_year }} son <strong>provisionales</strong>: el ejercicio no ha finalizado y todavía no es declarable, y pueden cambiar con operaciones posteriores (por ejemplo, recompras dentro de la ventana de dos meses del art. 33.5.f LIRPF).
+{%- elif max_year == current_year - 1 %}
 <strong>Cobertura:</strong> este informe incluye únicamente ejercicios <strong>completos</strong> (hasta {{ max_year }}). El año en curso ({{ max_year + 1 }}) se excluye de todas las tablas por no haber finalizado y no ser aún declarable; sus operaciones sí se tienen en cuenta en el cálculo FIFO de los lotes.
 {%- else %}
+<strong>Cobertura:</strong> este informe incluye los ejercicios hasta {{ max_year }} (corte elegido con <code>--max-year</code>). Los ejercicios posteriores se excluyen de todas las tablas; sus operaciones sí se tienen en cuenta en el cálculo FIFO de los lotes.
+{%- endif %}
+{%- else %}
+{%- if max_year >= current_year %}
+<strong>Coverage:</strong> this report includes tax years through {{ max_year }}, <strong>including the in-progress year ({{ current_year }})</strong>. Figures for {{ current_year }} are <strong>provisional</strong>: the year isn't finished or declarable yet, and later trades can still change them (e.g. repurchases inside the two-month window of Art. 33.5.f LIRPF).
+{%- elif max_year == current_year - 1 %}
 <strong>Coverage:</strong> this report includes <strong>complete</strong> tax years only (through {{ max_year }}). The in-progress year ({{ max_year + 1 }}) is excluded from all tables — it isn't finished or declarable yet — though its transactions are still honoured in the FIFO lot calculation.
+{%- else %}
+<strong>Coverage:</strong> this report includes tax years through {{ max_year }} (cutoff set with <code>--max-year</code>). Later years are excluded from all tables, though their transactions are still honoured in the FIFO lot calculation.
+{%- endif %}
 {%- endif %}
 </p>
 <h2>{{ 'Metodología' if is_es else 'Methodology' }}</h2>

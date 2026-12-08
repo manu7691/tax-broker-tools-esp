@@ -16,7 +16,7 @@ back to execution-date recency for legacy downloads that lack a Status column.
 from datetime import date
 from decimal import Decimal
 
-from tax_engine.cli_main import auto_detect_sell_to_cover
+from tax_engine.cli_main import auto_detect_sell_to_cover, resolve_report_max_year
 from tax_engine.models import EventType, StockEvent
 
 TODAY = date(2026, 6, 8)
@@ -166,3 +166,79 @@ class TestSettlementLagWindow:
         auto_detect_sell_to_cover(events, today=TODAY)
 
         assert "Manual Sell" in events[1].notes
+
+
+class TestCoverSaleSplitIntoFills:
+    """E*TRADE can execute one cover order as several same-day fills.
+
+    Real data: the 05-Sep-2026 vest withheld 35 shares, sold on 08-Sep as
+    18 + 16 + 1. No single fill equals the withheld quantity, so the 1-to-1
+    match missed all three and they were labelled "Manual Sell".
+    """
+
+    def test_fills_that_add_up_to_the_withheld_shares_are_cover_sales(self) -> None:
+        events = [
+            _vest(event_date=date(2026, 9, 5), sold_to_cover="35"),
+            _sell(event_date=date(2026, 9, 8), shares="18", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="16", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="1", status="Settled"),
+        ]
+
+        auto_detect_sell_to_cover(events, today=date(2026, 10, 7))
+
+        assert all("Sell-to-Cover (Auto-detected)" in e.notes for e in events[1:])
+
+    def test_fills_that_do_not_add_up_stay_manual(self) -> None:
+        events = [
+            _vest(event_date=date(2026, 9, 5), sold_to_cover="35"),
+            _sell(event_date=date(2026, 9, 8), shares="18", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="16", status="Settled"),
+        ]
+
+        auto_detect_sell_to_cover(events, today=date(2026, 10, 7))
+
+        assert all("Manual Sell" in e.notes for e in events[1:])
+
+    def test_a_manual_sale_on_the_same_day_is_not_swept_in(self) -> None:
+        """The cover sale matches 1-to-1; the extra manual sale must not be
+        relabelled just because it shares the date."""
+        events = [
+            _vest(event_date=date(2026, 9, 5), sold_to_cover="35"),
+            _sell(event_date=date(2026, 9, 8), shares="35", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="100", status="Settled"),
+        ]
+
+        auto_detect_sell_to_cover(events, today=date(2026, 10, 7))
+
+        assert "Sell-to-Cover (Auto-detected)" in events[1].notes
+        assert "Manual Sell" in events[2].notes
+
+    def test_split_fills_plus_a_manual_sale_stay_manual(self) -> None:
+        """When a manual sale shares the day with split fills the sum no longer
+        matches; the detector prefers leaving them manual to guessing."""
+        events = [
+            _vest(event_date=date(2026, 9, 5), sold_to_cover="35"),
+            _sell(event_date=date(2026, 9, 8), shares="18", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="17", status="Settled"),
+            _sell(event_date=date(2026, 9, 8), shares="100", status="Settled"),
+        ]
+
+        auto_detect_sell_to_cover(events, today=date(2026, 10, 7))
+
+        assert all("Manual Sell" in e.notes for e in events[1:])
+
+
+class TestResolveReportMaxYear:
+    def test_default_is_none_so_the_renderer_keeps_complete_years(self) -> None:
+        assert resolve_report_max_year(max_year=None, include_current_year=False) is None
+
+    def test_include_current_year_uses_today(self) -> None:
+        assert (
+            resolve_report_max_year(
+                max_year=None, include_current_year=True, today=date(2026, 10, 7)
+            )
+            == 2026
+        )
+
+    def test_explicit_max_year_wins(self) -> None:
+        assert resolve_report_max_year(max_year=2024, include_current_year=False) == 2024

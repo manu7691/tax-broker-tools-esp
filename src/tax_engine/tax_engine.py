@@ -533,14 +533,25 @@ class TaxEngine:
             if not lot.deferred_claims:
                 continue
 
-            index = 0
-            used_from_current = Decimal("0")
+            # A lot can hold two independent kinds of deferral: losses it blocked
+            # itself (parked on the shares still held at the loss sale) and losses
+            # rolled onto it because it replaced shares sold non-definitively
+            # (parked on the whole lot from its acquisition). The same share can
+            # carry one of each, so each kind walks the disposals with its own
+            # cursor — a single shared one lets a cover-sale loss use up the
+            # disposals the rolled deferral needs, stranding it on a sold lot.
+            cursors: dict[bool, tuple[int, Decimal]] = {
+                False: (0, Decimal("0")),
+                True: (0, Decimal("0")),
+            }
 
-            # Claims were appended in sale order, so their anchors ascend.
+            # Within each kind, claims were appended in sale order, so their
+            # anchors ascend.
             for claim in list(lot.deferred_claims):
                 if id(claim) in seen:
                     continue
                 seen.add(id(claim))
+                index, used_from_current = cursors[claim.is_rollover]
                 # Disposals up to the anchor never acted as replacement shares
                 # (``shares_held_at`` already netted them out), so they release
                 # nothing — and, anchors ascending, never will for later claims.
@@ -605,6 +616,8 @@ class TaxEngine:
                     if used_from_current >= disposed:
                         index += 1
                         used_from_current = Decimal("0")
+
+                cursors[claim.is_rollover] = (index, used_from_current)
 
     def _apply_wash_sale_to_summaries(self) -> None:
         """Phase 3 — derive the yearly figures by reading the lots, lot by lot.
@@ -1091,22 +1104,23 @@ class TaxEngine:
         ledger.rcm_pending_end = sorted((oy, rem, oy + 4) for oy, rem in rcm_pool if rem > 0)
         return ledger
 
-    def print_ledger(self) -> None:
+    def print_ledger(self, max_year: int | None = None) -> None:
         """Print the full transaction ledger in a readable format."""
         from .report import ReportRenderer
 
-        ReportRenderer(self).print_ledger()
+        ReportRenderer(self).print_ledger(max_year=max_year)
 
     def print_tax_summary(
         self,
         opening_losses: dict[int, Decimal] | None = None,
         savings_income: dict[int, SavingsIncomeYear] | None = None,
+        max_year: int | None = None,
     ) -> None:
         """Print the yearly tax summary."""
         from .report import ReportRenderer
 
         ReportRenderer(self).print_tax_summary(
-            opening_losses=opening_losses, savings_income=savings_income
+            opening_losses=opening_losses, savings_income=savings_income, max_year=max_year
         )
 
     def generate_html_content(
@@ -1117,6 +1131,7 @@ class TaxEngine:
         opening_losses: dict[int, Decimal] | None = None,
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
+        max_year: int | None = None,
     ) -> str:
         """Generate HTML content for the tax report (supports 'en' and 'es')."""
         from .report import ReportRenderer
@@ -1128,6 +1143,7 @@ class TaxEngine:
             opening_losses=opening_losses,
             savings_income=savings_income,
             securities=securities,
+            max_year=max_year,
         )
 
     def generate_pdf_report(
@@ -1140,6 +1156,7 @@ class TaxEngine:
         savings_income: dict[int, SavingsIncomeYear] | None = None,
         securities: "list[SecurityResult] | None" = None,
         crypto_summaries: "dict[int, YearlyTaxSummary] | None" = None,
+        max_year: int | None = None,
     ) -> None:
         """Generate a PDF tax report (supports lang='en' or lang='es')."""
         from .report import ReportRenderer
@@ -1153,4 +1170,5 @@ class TaxEngine:
             savings_income=savings_income,
             securities=securities,
             crypto_summaries=crypto_summaries,
+            max_year=max_year,
         )
