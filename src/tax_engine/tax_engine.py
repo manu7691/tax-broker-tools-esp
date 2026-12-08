@@ -459,6 +459,25 @@ class TaxEngine:
         window_end = add_months(sell_date, 2)
         return [lot for lot in self.lot_ledger if sell_date < lot.acquisition_date <= window_end]
 
+    @staticmethod
+    def _free_rollover_shares(lot: ShareLot) -> Decimal:
+        """Shares of ``lot`` not yet carrying a rolled-over deferral.
+
+        One repurchased share replaces one transmitted share. A replacement lot
+        can therefore take rolled deferrals up to its own size in total, across
+        every claim and every sale date that reaches it — never more, or the
+        excess would sit on a lot with no shares left to release it.
+        """
+        taken = sum((c.shares for c in lot.deferred_claims if c.is_rollover), Decimal("0"))
+        return max(lot.shares - taken, Decimal("0"))
+
+    def _replacement_capacity_after(self, sell_date: date) -> Decimal:
+        """Shares acquired after ``sell_date`` still free to replace a transmission."""
+        return sum(
+            (self._free_rollover_shares(lot) for lot in self._replacement_lots_after(sell_date)),
+            Decimal("0"),
+        )
+
     def _roll_claim(
         self, claim: DeferredWashSaleLoss, sell_date: date, shares: Decimal, amount: Decimal
     ) -> None:
@@ -471,20 +490,25 @@ class TaxEngine:
         Without this the deferral would silently evaporate and the taxpayer would
         lose a deduction they are entitled to.
         """
-        targets = self._replacement_lots_after(sell_date)
-        if not targets:
-            return
-        available = sum((lot.shares for lot in targets), Decimal("0"))
+        # Fill each replacement lot only up to the room it has left, moving on to
+        # the next one when it is full: two awards vesting on the same day are two
+        # lots, and stacking every claim on the first would overfill it.
+        targets = [
+            (lot, free)
+            for lot in self._replacement_lots_after(sell_date)
+            if (free := self._free_rollover_shares(lot)) > 0
+        ]
+        available = sum((free for _, free in targets), Decimal("0"))
         assigned = min(shares, available)
         if assigned <= 0:
             return
 
         unassigned = (amount * assigned / shares).quantize(Decimal("0.0001"), ROUND_HALF_UP)
         remaining_shares = assigned
-        for position, lot in enumerate(targets):
+        for position, (lot, free) in enumerate(targets):
             if remaining_shares <= 0:
                 break
-            take = min(lot.shares, remaining_shares)
+            take = min(free, remaining_shares)
             remaining_shares -= take
             if position == len(targets) - 1 or remaining_shares <= 0:
                 portion = unassigned
@@ -528,7 +552,6 @@ class TaxEngine:
 
     def _release_pass(self, require_definitive: bool, seen: set[int]) -> None:
         """One sweep of the lot ledger, settling each claim not yet processed."""
-        capacity: dict[date, Decimal] = {}
         for lot in list(self.lot_ledger):
             if not lot.deferred_claims:
                 continue
@@ -589,13 +612,7 @@ class TaxEngine:
                     # buying back 10 integrates 40 shares' worth of the deferral and
                     # rolls 10 — the replacement capacity is consumed as it is used,
                     # so one repurchased share can block only one transmitted share.
-                    if sell_date not in capacity:
-                        capacity[sell_date] = sum(
-                            (lot.shares for lot in self._replacement_lots_after(sell_date)),
-                            Decimal("0"),
-                        )
-                    replaced = min(take, capacity[sell_date])
-                    capacity[sell_date] -= replaced
+                    replaced = min(take, self._replacement_capacity_after(sell_date))
                     freed = take - replaced
 
                     if freed > 0:
