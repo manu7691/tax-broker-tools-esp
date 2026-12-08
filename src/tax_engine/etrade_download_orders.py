@@ -14,6 +14,7 @@ from tax_engine.etrade_filters import (
     executed_timestamps,
     set_filter_start_date,
 )
+from tax_engine.etrade_orders_file import PREVIOUS_FILE_NAME, save_orders
 
 SESSION_FILE = "input/etrade_session.json"
 TARGET_URL = "https://us.etrade.com/etx/sp/stockplan#/myAccount/orders"
@@ -333,10 +334,19 @@ def download_orders() -> None:
         print(f"Extracted {len(data)} records.")
 
         if data:
-            df = pd.DataFrame(data)
-            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-            df.to_excel(OUTPUT_FILE, index=False)
-            print(f"Saved orders to {OUTPUT_FILE}")
+            merge = save_orders(pd.DataFrame(data), date(first_year, 1, 1), OUTPUT_FILE)
+            print(f"Saved {len(merge.orders)} orders to {OUTPUT_FILE}")
+            if merge.kept_before_window:
+                print(
+                    f"  Kept {merge.kept_before_window} older orders that E*TRADE no longer "
+                    f"serves (its history starts in {first_year})."
+                )
+            if merge.missing_in_window:
+                print(
+                    f"  WARNING: the previous file had {merge.missing_in_window} more orders "
+                    f"from {first_year} on than this download returned. Compare with "
+                    f"{OUTPUT_FILE.with_name(PREVIOUS_FILE_NAME)} before using the new file."
+                )
         else:
             print("No data found.")
 
